@@ -1,0 +1,17 @@
+name: Experimental generation enhancer tests
+on:
+  push:
+    branches: [test/generation-enhancement]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile scripts/forge_ai_prompt.py backend/fap_generation_enhancer.py
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python tests/test_generation_enhancer.py

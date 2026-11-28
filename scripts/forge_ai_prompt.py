@@ -21,6 +21,7 @@ sys.path.insert(0, str(EXTENSION / "backend"))
 import runtime_install
 import fap_preset_store as preset_store
 import fap_worker_client
+import fap_generation_enhancer as generation_enhancer
 
 LOCK = threading.Lock()
 ENCODER_SUFFIXES = {".safetensors"}
@@ -489,7 +490,7 @@ def _generate(encoder_root, encoder, clip_type, prompt, system_prompt,
                 pass
 
 class Script(scripts.Script):
-    """Native Forge panel in both txt2img and img2img; never intercepts image sampling."""
+    """Native prompt tool with optional, scoped generation enhancement."""
 
     def title(self):
         return "AI Prompt"
@@ -730,6 +731,27 @@ class Script(scripts.Script):
                     top_p = gr.Slider(label="Top P", minimum=0.05, maximum=1.0, step=0.01, value=0.95)
                     thinking = gr.Checkbox(label="Thinking", value=False)
 
+            with gr.Accordion("Image Generation Enhancement", open=False):
+                enhance_image = gr.Checkbox(
+                    label="Enable Generation Enhancement", value=False,
+                    elem_id=f"fap_gen_enhance_{suffix}",
+                )
+                with gr.Row():
+                    enhancement_strength = gr.Slider(
+                        label="Enhancement Strength", minimum=0.0, maximum=2.0,
+                        step=0.05, value=1.15, elem_id=f"fap_gen_strength_{suffix}",
+                    )
+                    object_focus = gr.Slider(
+                        label="Object Focus", minimum=0.0, maximum=2.0,
+                        step=0.05, value=1.15, elem_id=f"fap_gen_focus_{suffix}",
+                    )
+                reset_enhancement = gr.Button("Reset Defaults", size="sm")
+                reset_enhancement.click(
+                    lambda: (1.15, 1.15), inputs=[],
+                    outputs=[enhancement_strength, object_focus], queue=False,
+                )
+                gr.Markdown("Experimental: Krea 2, Qwen 2.1, MOSS Image. Works with the main image prompt.")
+
             # The private runtime is managed by the extension; no maintenance
             # controls or internal paths are shown in the generation UI.
             # Keep the configured model folder as a hidden Gradio input so
@@ -830,6 +852,12 @@ class Script(scripts.Script):
                 }}""",
             )
 
-        # The extension is a utility, not a sampling script. Do not add inputs
-        # to the native image-generation pipeline.
-        return []
+        # Only image enhancement settings enter native image sampling.
+        return [enhance_image, enhancement_strength, object_focus]
+
+    def process_before_every_sampling(self, p, enabled=False, strength=1.15,
+                                      focus=1.15, *args, **kwargs):
+        generation_enhancer.configure(p, enabled, strength, focus)
+
+    def postprocess(self, p, processed, *args):
+        generation_enhancer.detach(p)

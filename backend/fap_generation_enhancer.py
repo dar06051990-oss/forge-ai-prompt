@@ -1,0 +1,177 @@
+"""Experimental conditioning contrast for Forge Neo, implemented independently.
+
+Only projected positive text features are transformed. No extra models,
+no new dependencies, no global torch/Forge monkey-patches.
+"""
+import math
+
+DEFAULT = 1.15
+PREFIX = "[Forge AI Prompt / Generation Enhancement]"
+
+
+def _value(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT
+    return max(0.0, min(2.0, value)) if math.isfinite(value) else DEFAULT
+
+
+def _positive_rows(flags, batch):
+    # Forge may group several samples per cond/uncond entry.
+    if not isinstance(flags, (list, tuple)) or not flags or batch % len(flags):
+        return None
+    if any(flag not in (0, 1) for flag in flags):
+        return None
+    repeat = batch // len(flags)
+    return [i for i in range(batch) if flags[i // repeat] == 0]
+
+
+def enhance_features(features, strength, focus, rows):
+    import torch
+    if not torch.is_tensor(features) or features.ndim not in (3, 4):
+        return features
+    if not features.is_floating_point() or features.shape[1] < 2 or not rows or strength <= 0:
+        return features
+    # All reductions are per sample. No cross-batch information leakage.
+    selected = features[rows]
+    v = selected.float().flatten(2)
+    center = v.mean(dim=1, keepdim=True)
+    deviation = v - center
+    token_energy = deviation.square().mean(dim=-1, keepdim=True).sqrt()
+    typical = token_energy.mean(dim=1, keepdim=True).clamp_min(1e-6)
+    salience = (token_energy / typical - 1).clamp(-1, 1)
+    # Contrast in token features plus selective emphasis of relatively
+    # distinctive tokens. Preserve the sequence centroid and bound RMS drift.
+    amplified = deviation * (1.0 + 0.18 * strength + 0.22 * strength * focus * salience)
+    amplified = amplified - amplified.mean(dim=1, keepdim=True)
+    delta = amplified - deviation
+    ref_rms = v.square().mean(dim=(1, 2), keepdim=True).sqrt().clamp_min(1e-6)
+    delta_rms = delta.square().mean(dim=(1, 2), keepdim=True).sqrt().clamp_min(1e-6)
+    limit = (0.35 * ref_rms / delta_rms).clamp(max=1)
+    changed = (v + delta * limit).reshape_as(selected).to(features.dtype)
+    if not bool(torch.isfinite(changed).all()):
+        return features
+    result = features.clone()
+    result[rows] = changed
+    return result
+
+
+def _target(model):
+    from backend.args import dynamic_args
+    name = type(model).__name__.lower()
+    for flag, marker, attr, label in (
+        ("krea2", "krea", "txtfusion", "Krea 2"),
+        ("moss", "moss", "text_embedder", "MOSS Image"),
+        ("qwen21", "qwenimage21", "txt_in", "Qwen 2.1"),
+    ):
+        module = getattr(model, attr, None)
+        if module is not None and (getattr(dynamic_args, flag, False) or marker in name):
+            return module, label
+    # Krea's TextFusion and MOSS's text embedder are architecture-specific.
+    if getattr(model, "txtfusion", None) is not None:
+        return model.txtfusion, "Krea 2"
+    if getattr(model, "text_embedder", None) is not None and "moss" in name:
+        return model.text_embedder, "MOSS Image"
+    if getattr(model, "txt_in", None) is not None and hasattr(model, "build_sequence"):
+        return model.txt_in, "Qwen 2.1"
+    return None, None
+
+
+def _unet(p):
+    return p.sd_model.forge_objects.unet
+
+
+def _remove_ours(wrapper):
+    while getattr(wrapper, "_fap_enhancement", False):
+        wrapper = wrapper._fap_original
+    return wrapper
+
+
+def detach(p):
+    try:
+        unet = _unet(p)
+        current = unet.model_options.get("model_function_wrapper")
+        original = _remove_ours(current)
+        if original is current:
+            return
+        clean = unet.clone()
+        if original is None:
+            clean.model_options.pop("model_function_wrapper", None)
+        else:
+            clean.set_model_unet_function_wrapper(original)
+        p.sd_model.forge_objects.unet = clean
+    except Exception as exc:
+        print(f"{PREFIX} Cleanup skipped: {exc}")
+
+
+def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT):
+    detach(p)
+    if not enabled or _value(strength) == 0:
+        return
+    strength, focus = _value(strength), _value(focus)
+    try:
+        from backend.args import dynamic_args
+        unet = _unet(p)
+        target, label = _target(unet.get_model_object("diffusion_model"))
+        if target is None or not hasattr(target, "register_forward_hook"):
+            print(f"{PREFIX} Unsupported model; unchanged.")
+            return
+        # Do not modify image-reference tokens in Qwen edit workflows.
+        if label == "Qwen 2.1" and (getattr(dynamic_args, "image_slots", None)
+                                     or getattr(p, "init_images", None)):
+            print(f"{PREFIX} Qwen reference/edit mode skipped in this test.")
+            return
+        previous = unet.model_options.get("model_function_wrapper")
+        # A nested wrapper may still belong to an active external extension.
+        if getattr(previous, "_is_cpe_dit_enhancer", False):
+            print(f"{PREFIX} External Creative Prompt Enhancer already active; skipped.")
+            return
+        warned = False
+        logged = False
+
+        def wrapper(model_function, payload):
+            nonlocal warned, logged
+            flags = payload.get("cond_or_uncond")
+
+            def hook(module, inputs, output):
+                nonlocal warned, logged
+                try:
+                    rows = _positive_rows(flags, output.shape[0])
+                    if rows is None:
+                        if not warned:
+                            print(f"{PREFIX} Unknown conditioning batch; left unchanged.")
+                            warned = True
+                        return output
+                    changed = enhance_features(output, strength, focus, rows)
+                    if changed is not output and not logged:
+                        print(f"{PREFIX} Active: {label}, strength={strength:.2f}, focus={focus:.2f}")
+                        logged = True
+                    return changed
+                except Exception as exc:
+                    if not warned:
+                        print(f"{PREFIX} Skipping incompatible conditioning: {exc}")
+                        warned = True
+                    return output
+
+            handle = target.register_forward_hook(hook)
+            try:
+                if previous is not None:
+                    return previous(model_function, payload)
+                return model_function(payload["input"], payload["timestep"], **payload["c"])
+            finally:
+                handle.remove()
+
+        wrapper._fap_enhancement = True
+        wrapper._fap_original = previous
+        clone = unet.clone()
+        clone.set_model_unet_function_wrapper(wrapper)
+        p.sd_model.forge_objects.unet = clone
+        p.extra_generation_params.update({
+            "FAP Generation Enhancement": True,
+            "FAP Enhancement Strength": strength,
+            "FAP Object Focus": focus,
+            "FAP Enhancement Model": label,
+        })
+    except Exception as exc:
+        print(f"{PREFIX} Setup skipped: {exc}")
