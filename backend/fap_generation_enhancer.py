@@ -1,6 +1,7 @@
 """Experimental conditioning contrast for Forge Neo, implemented independently.
 
-Only projected positive text features are transformed. No extra models,
+Soft transforms projected features; Strong transforms input features.
+Only positive conditioning is changed. No extra models,
 no new dependencies, no global torch/Forge monkey-patches.
 """
 import math
@@ -57,6 +58,52 @@ def enhance_features(features, strength, focus, rows):
     return result
 
 
+def enhance_input_features(features, strength, focus, rows, label):
+    """Stronger pre-projection contrast with bounded feature and depth gains."""
+    import torch
+    if (not torch.is_tensor(features) or features.ndim not in (3, 4)
+            or not features.is_floating_point() or not rows or strength <= 0
+            or features.shape[1] < 2):
+        return features
+    selected = features[rows]
+    x = selected.float()
+    # Normalize within each sample, not across the CFG batch.
+    axes = tuple(range(2, x.ndim))
+    center = x.mean(dim=1, keepdim=True)
+    residual = x - center
+    energy = residual.square().mean(dim=axes, keepdim=True).sqrt()
+    scale = energy.mean(dim=1, keepdim=True).clamp_min(1e-6)
+    relative = (energy / scale).clamp(0.25, 3.0)
+    # Increase the contrast of distinctive tokens before the model's learned
+    # projection; unlike Soft, allow the overall feature magnitude to change.
+    gain = 1.0 + strength * (0.30 + 0.38 * focus * relative)
+    candidate = center + residual * gain
+    if label == "Krea 2" and x.ndim == 4 and x.shape[2] > 1:
+        # Krea receives several encoder-layer taps per token. Emphasize
+        # deeper taps smoothly rather than using a hard-coded layer profile.
+        depth = torch.linspace(0, 1, x.shape[2], device=x.device,
+                               dtype=x.dtype).view(1, 1, -1, 1)
+        candidate = candidate * (1.0 + strength * (0.95 * depth.square() - 0.20))
+    else:
+        # For single-stream projections, emphasize feature channels with
+        # higher sequence energy; no assumption about channel ordering.
+        energy_ch = residual.square().mean(dim=1, keepdim=True).sqrt()
+        ratio = energy_ch / energy_ch.mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        candidate = candidate * (1.0 + 0.30 * strength * (ratio.clamp(0.25, 2.5) - 1.0))
+    # Strong is deliberately more permissive than Soft, but never unbounded.
+    reduce = tuple(range(1, x.ndim))
+    rms = x.square().mean(dim=reduce, keepdim=True).sqrt().clamp_min(1e-6)
+    delta = candidate - x
+    delta_rms = delta.square().mean(dim=reduce, keepdim=True).sqrt().clamp_min(1e-6)
+    bound = (1.25 * rms / delta_rms).clamp(max=1.0)
+    changed = (x + delta * bound).to(features.dtype)
+    if not bool(torch.isfinite(changed).all()):
+        return features
+    result = features.clone()
+    result[rows] = changed
+    return result
+
+
 def _target(model):
     from backend.args import dynamic_args
     name = type(model).__name__.lower()
@@ -105,11 +152,12 @@ def detach(p):
         print(f"{PREFIX} Cleanup skipped: {exc}")
 
 
-def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT):
+def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
     detach(p)
     if not enabled or _value(strength) == 0:
         return
     strength, focus = _value(strength), _value(focus)
+    mode = "Strong" if mode == "Strong" else "Soft"
     try:
         from backend.args import dynamic_args
         unet = _unet(p)
@@ -145,7 +193,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT):
                         return output
                     changed = enhance_features(output, strength, focus, rows)
                     if changed is not output and not logged:
-                        print(f"{PREFIX} Active: {label}, strength={strength:.2f}, focus={focus:.2f}")
+                        print(f"{PREFIX} Active: {label}, mode={mode}, strength={strength:.2f}, focus={focus:.2f}")
                         logged = True
                     return changed
                 except Exception as exc:
@@ -154,7 +202,47 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT):
                         warned = True
                     return output
 
-            handle = target.register_forward_hook(hook)
+            def pre_hook(module, args, kwargs):
+                nonlocal warned, logged
+                try:
+                    import torch
+                    key = None
+                    if args and torch.is_tensor(args[0]):
+                        x = args[0]
+                    elif not args:
+                        # Only named primary text arguments, never masks or PE.
+                        key = next((k for k in ("x", "x_in", "hidden_states", "input")
+                                    if torch.is_tensor(kwargs.get(k))), None)
+                        if key is None:
+                            return None
+                        x = kwargs[key]
+                    else:
+                        return None
+                    rows = _positive_rows(flags, x.shape[0])
+                    if rows is None:
+                        if not warned:
+                            print(f"{PREFIX} Unknown conditioning batch; left unchanged.")
+                            warned = True
+                        return None
+                    changed = enhance_input_features(x, strength, focus, rows, label)
+                    if changed is x:
+                        return None
+                    if not logged:
+                        print(f"{PREFIX} Active: {label}, mode={mode}, strength={strength:.2f}, focus={focus:.2f}")
+                        logged = True
+                    if key is None:
+                        return (changed, *args[1:]), kwargs
+                    return args, {**kwargs, key: changed}
+                except Exception as exc:
+                    if not warned:
+                        print(f"{PREFIX} Skipping incompatible pre-projection conditioning: {exc}")
+                        warned = True
+                    return None
+
+            if mode == "Strong":
+                handle = target.register_forward_pre_hook(pre_hook, with_kwargs=True)
+            else:
+                handle = target.register_forward_hook(hook)
             try:
                 if previous is not None:
                     return previous(model_function, payload)
@@ -169,6 +257,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT):
         p.sd_model.forge_objects.unet = clone
         p.extra_generation_params.update({
             "FAP Generation Enhancement": True,
+            "FAP Enhancement Mode": mode,
             "FAP Enhancement Strength": strength,
             "FAP Object Focus": focus,
             "FAP Enhancement Model": label,

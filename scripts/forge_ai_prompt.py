@@ -736,6 +736,10 @@ class Script(scripts.Script):
                     label="Enable Generation Enhancement", value=False,
                     elem_id=f"fap_gen_enhance_{suffix}",
                 )
+                enhancement_mode = gr.Radio(
+                    label="Enhancement Mode", choices=["Soft", "Strong"], value="Soft",
+                    elem_id=f"fap_gen_mode_{suffix}",
+                )
                 with gr.Row():
                     enhancement_strength = gr.Slider(
                         label="Enhancement Strength", minimum=0.0, maximum=2.0,
@@ -853,11 +857,11 @@ class Script(scripts.Script):
             )
 
         # Only image enhancement settings enter native image sampling.
-        return [enhance_image, enhancement_strength, object_focus]
+        return [enhance_image, enhancement_strength, object_focus, enhancement_mode]
 
     def process_before_every_sampling(self, p, enabled=False, strength=1.15,
-                                      focus=1.15, *args, **kwargs):
-        generation_enhancer.configure(p, enabled, strength, focus)
+                                      focus=1.15, mode="Soft", *args, **kwargs):
+        generation_enhancer.configure(p, enabled, strength, focus, mode)
 
     def postprocess(self, p, processed, *args):
         generation_enhancer.detach(p)
