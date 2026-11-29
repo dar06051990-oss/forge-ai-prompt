@@ -182,5 +182,78 @@ class TestSettings(unittest.TestCase):
         short = x[..., :11]
         self.assertIs(fap.adaptive_taps(short, 1, 0, [0]), short)
 
+    def test_moss_value_scaling(self):
+        import torch
+        torch.manual_seed(42)
+        x = torch.randn(2, 7, 12)
+        text = torch.randn(2, 3, 4)
+        gain = fap.moss_token_gains(text, 1.15, 1.15, [0])
+        for fused in (False, True):
+            y = fap.moss_scale_values(x, 4, 3, [0], gain, fused)
+            self.assertTrue(torch.equal(x[1], y[1]))
+            self.assertTrue(torch.equal(x[:, :4], y[:, :4]))
+            start = 8 if fused else 0
+            self.assertTrue(torch.equal(x[:, :, :start], y[:, :, :start]))
+            self.assertFalse(torch.equal(x[0,4:,start:], y[0,4:,start:]))
+            self.assertTrue(torch.allclose(y[0,4:,start:], x[0,4:,start:] * gain[0]))
+        self.assertIs(fap.moss_scale_values(x, 5, 3, [0], gain), x)
+        self.assertIsNone(fap.moss_token_gains(text, 0, 1.15, [0]))
+        self.assertFalse(torch.equal(gain, fap.moss_token_gains(text, 1.15, 0, [0])))
+
+    def test_moss_native_hooks(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        class Block(torch.nn.Module):
+            def __init__(self, fused):
+                super().__init__()
+                self.fused_qkv = fused
+                self.proj = torch.nn.ModuleDict({
+                    "qkv" if fused else "v": torch.nn.Linear(4, 12 if fused else 4, bias=False)
+                })
+            def forward(self, x):
+                y = self.proj["qkv" if self.fused_qkv else "v"](x)
+                return y[..., -4:]
+        class Moss(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.text_embedder = torch.nn.Linear(4, 4)
+                self.video_embedder = torch.nn.Linear(4, 4)
+                self.layers = torch.nn.ModuleList([Block(False), Block(True)])
+            def forward(self, x, t, context):
+                txt = self.text_embedder(context)
+                img = self.video_embedder(x.flatten(2).transpose(1,2))
+                z = torch.cat([img,txt], dim=1)
+                for layer in self.layers:
+                    z = layer(z)
+                return z
+        model = Moss()
+        x = torch.randn(2,4,2,2)
+        context = torch.randn(2,3,4)
+        payload = {"input":x, "timestep":0, "c":{"context":context}, "cond_or_uncond":[0,1]}
+        base = model(x,0,context)
+        active, skipped = [], []
+        dynamic = SimpleNamespace(ref_latents=[], is_referencing=False)
+        def run():
+            return fap.run_moss_attention(model, model, payload, None, 1.15,1.15, active.append, skipped.append)
+        with patch.dict(sys.modules, {"backend.args": SimpleNamespace(dynamic_args=dynamic)}):
+            y = run()
+            self.assertEqual(active, [2,2])
+            self.assertFalse(skipped)
+            self.assertTrue(torch.equal(y[1], base[1]))
+            self.assertTrue(torch.equal(y[:, :4], base[:, :4]))
+            self.assertFalse(torch.equal(y[0,4:], base[0,4:]))
+            self.assertTrue(torch.equal(model(x,0,context), base))
+            def fail(*args, **kwargs):
+                model(*args, **kwargs)
+                raise RuntimeError("test")
+            with self.assertRaises(RuntimeError):
+                fap.run_moss_attention(model, fail, payload, None,1.15,1.15,active.append,skipped.append)
+            for module in model.modules():
+                self.assertFalse(module._forward_hooks)
+            dynamic.ref_latents = [x]
+            self.assertTrue(torch.equal(run(), base))
+            self.assertTrue(skipped)
+
 if __name__ == "__main__":
     unittest.main()

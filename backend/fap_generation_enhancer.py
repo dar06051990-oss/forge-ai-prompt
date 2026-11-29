@@ -243,6 +243,147 @@ def blend_adaptive_projection(reference, candidate, rows, preserve_rms=True, man
     return result
 
 
+def moss_token_gains(text, strength, focus, rows):
+    """Calculate bounded per-token value gains from MOSS text embeddings."""
+    import torch
+    if (not torch.is_tensor(text) or text.ndim != 3 or not text.is_floating_point()
+            or not rows or strength <= 0 or text.shape[1] == 0):
+        return None
+    x = text[rows].float()
+    centered = x - x.mean(dim=1, keepdim=True)
+    energy = centered.square().mean(dim=-1, keepdim=True).sqrt()
+    relative = energy / energy.mean(dim=1, keepdim=True).clamp_min(1e-6)
+    salience = (relative - 1).clamp(-1, 2)
+    # Strength sets baseline value gain; Focus shifts it towards distinctive
+    # tokens. Unlike attention-logit bias, this scales the V contribution.
+    gain = (1 + strength * (0.20 + 0.40 * focus * salience)).clamp(0.35, 3.0)
+    return torch.nan_to_num(gain, nan=1.0, posinf=1.0, neginf=1.0)
+
+
+def moss_scale_values(output, image_count, text_count, rows, gain, fused=False):
+    """Modify only V for the positive rows and text span in native joint attention."""
+    import torch
+    if (gain is None or not torch.is_tensor(output) or output.ndim != 3
+            or not output.is_floating_point() or not rows
+            or image_count <= 0 or text_count <= 0
+            or output.shape[1] != image_count + text_count
+            or gain.shape != (len(rows), text_count, 1)
+            or max(rows) >= output.shape[0]):
+        return output
+    if fused and output.shape[-1] % 3:
+        return output
+    start = (output.shape[-1] // 3) * 2 if fused else 0
+    # The projection output may be shared with other hooks; keep it immutable.
+    result = output.clone()
+    span = result[rows, image_count:, start:]
+    result[rows, image_count:, start:] = span * gain.to(device=span.device, dtype=span.dtype)
+    return result
+
+
+def _moss_value_projections(model):
+    """Native Forge MOSS Block supports separate V or packed QKV projections."""
+    projections = []
+    for block in getattr(model, "layers", ()):
+        proj = getattr(block, "proj", None)
+        fused = bool(getattr(block, "fused_qkv", False))
+        try:
+            value = proj["qkv" if fused else "v"]
+        except (TypeError, KeyError, IndexError, AttributeError):
+            return []
+        if not hasattr(value, "register_forward_hook"):
+            return []
+        projections.append((value, fused))
+    # Reject shared projections: repeated hooks would multiply gains twice.
+    if len({id(module) for module, _ in projections}) != len(projections):
+        return []
+    return projections
+
+
+def _moss_reference_active(dynamic_args):
+    return bool(getattr(dynamic_args, "ref_latents", None)) or bool(
+        getattr(dynamic_args, "is_referencing", False))
+
+
+def run_moss_attention(model, model_function, payload, previous, strength, focus,
+                       on_active, on_skip):
+    """Scope all hooks to a single native model call; leave accelerators alone."""
+    from backend.args import dynamic_args
+    import torch
+
+    def invoke():
+        if previous is not None:
+            return previous(model_function, payload)
+        return model_function(payload["input"], payload["timestep"], **payload["c"])
+
+    latent = payload.get("input")
+    if (_moss_reference_active(dynamic_args) or not torch.is_tensor(latent)
+            or latent.ndim != 4):
+        on_skip("reference or unsupported latent layout")
+        return invoke()
+    rows = _positive_rows(payload.get("cond_or_uncond"), latent.shape[0])
+    if rows is None:
+        on_skip("unknown conditioning batch")
+        return invoke()
+    if not rows:
+        return invoke()
+    projections = _moss_value_projections(model)
+    if not projections or not hasattr(model, "video_embedder"):
+        on_skip("native MOSS attention projections not found")
+        return invoke()
+    state = {"gain": None, "text_count": 0, "image_count": 0, "video_calls": 0}
+    handles = []
+
+    def text_hook(module, inputs, output):
+        try:
+            if torch.is_tensor(output) and output.ndim == 3 and output.shape[0] == latent.shape[0]:
+                state["gain"] = moss_token_gains(output, strength, focus, rows)
+                state["text_count"] = output.shape[1]
+        except Exception as exc:
+            on_skip(f"text features: {exc}")
+
+    def video_hook(module, inputs, output):
+        state["video_calls"] += 1
+        if (state["video_calls"] == 1 and torch.is_tensor(output)
+                and output.ndim == 3 and output.shape[0] == latent.shape[0]
+                and output.shape[1] == latent.shape[-2] * latent.shape[-1]):
+            state["image_count"] = output.shape[1]
+        else:
+            # A second video embedding could be a reference image.
+            state["gain"] = None
+
+    def value_hook(fused):
+        def apply(module, inputs, output):
+            try:
+                if (state["video_calls"] != 1 or _moss_reference_active(dynamic_args)
+                        or not torch.is_tensor(output) or output.shape[0] != latent.shape[0]):
+                    return output
+                changed = moss_scale_values(output, state["image_count"],
+                                             state["text_count"], rows, state["gain"], fused)
+                if changed is not output:
+                    on_active(len(projections))
+                return changed
+            except Exception as exc:
+                on_skip(f"V projection: {exc}")
+                return output
+        return apply
+
+    try:
+        handles.append(model.text_embedder.register_forward_hook(text_hook))
+        handles.append(model.video_embedder.register_forward_hook(video_hook))
+        for projection, fused in projections:
+            handles.append(projection.register_forward_hook(value_hook(fused)))
+    except Exception as exc:
+        for handle in reversed(handles):
+            handle.remove()
+        on_skip(f"hook setup: {exc}")
+        return invoke()
+    try:
+        return invoke()
+    finally:
+        for handle in reversed(handles):
+            handle.remove()
+
+
 def _target(model):
     from backend.args import dynamic_args
     name = type(model).__name__.lower()
@@ -297,7 +438,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
     if not enabled or _value(strength) == 0:
         return
     strength, focus = _value(strength), _value(focus)
-    mode = mode if mode in ("Soft", "Strong", "Adaptive", "Advanced") else "Soft"
+    mode = mode if mode in ("Soft", "Strong", "Adaptive", "Advanced", "Attention") else "Soft"
     layer_weights = _layer_weights(layer_weights)
     if mode == "Advanced" and all(v == 1.0 for v in layer_weights):
         return
@@ -305,13 +446,22 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
     try:
         from backend.args import dynamic_args
         unet = _unet(p)
-        target, label = _target(unet.get_model_object("diffusion_model"))
+        model = unet.get_model_object("diffusion_model")
+        target, label = _target(model)
         if target is None or not hasattr(target, "register_forward_hook"):
             print(f"{PREFIX} Unsupported model; unchanged.")
             return
         if mode in ("Adaptive", "Advanced") and label != "Krea 2":
             print(f"{PREFIX} {mode} is Krea 2 only; unchanged.")
             return
+        if mode == "Attention":
+            if label != "MOSS Image":
+                print(f"{PREFIX} Attention is MOSS Image only; unchanged.")
+                return
+            if (_moss_reference_active(dynamic_args) or getattr(p, "init_images", None)
+                    or not _moss_value_projections(model)):
+                print(f"{PREFIX} MOSS reference/edit or unsupported native architecture; Attention skipped.")
+                return
         # Do not modify image-reference tokens in Qwen edit workflows.
         if label == "Qwen 2.1" and (getattr(dynamic_args, "image_slots", None)
                                      or getattr(p, "init_images", None)):
@@ -327,6 +477,28 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
 
         def wrapper(model_function, payload):
             nonlocal warned, logged
+            if mode == "Attention":
+                def active(blocks):
+                    nonlocal logged
+                    if not logged:
+                        print(f"{PREFIX} Active: {label}, mode=Attention, strength={strength:.2f}, focus={focus:.2f}, text V scaling, {blocks} blocks")
+                        p.extra_generation_params.update({
+                            "FAP Generation Enhancement": True,
+                            "FAP Enhancement Mode": mode,
+                            "FAP Enhancement Strength": strength,
+                            "FAP Object Focus": focus,
+                            "FAP Enhancement Model": label,
+                            "FAP MOSS Attention": "Text V scaling",
+                            "FAP MOSS Attention Blocks": blocks,
+                        })
+                        logged = True
+                def skip(reason):
+                    nonlocal warned
+                    if not warned:
+                        print(f"{PREFIX} MOSS Attention skipped: {reason}")
+                        warned = True
+                return run_moss_attention(model, model_function, payload, previous,
+                                          strength, focus, active, skip)
             flags = payload.get("cond_or_uncond")
 
             def hook(module, inputs, output):
@@ -486,6 +658,8 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
         clone = unet.clone()
         clone.set_model_unet_function_wrapper(wrapper)
         p.sd_model.forge_objects.unet = clone
+        if mode == "Attention":
+            return  # metadata is recorded only on actual V scaling
         p.extra_generation_params.update({
             "FAP Generation Enhancement": True,
             "FAP Enhancement Mode": mode,

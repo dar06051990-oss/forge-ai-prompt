@@ -737,7 +737,7 @@ class Script(scripts.Script):
                     elem_id=f"fap_gen_enhance_{suffix}",
                 )
                 enhancement_mode = gr.Radio(
-                    label="Enhancement Mode", choices=["Soft", "Strong", "Adaptive", "Advanced"], value="Soft",
+                    label="Enhancement Mode", choices=["Soft", "Strong", "Adaptive", "Advanced", "Attention"], value="Soft",
                     elem_id=f"fap_gen_mode_{suffix}",
                 )
                 with gr.Row():
@@ -754,7 +754,7 @@ class Script(scripts.Script):
                     lambda: (1.15, 1.15), inputs=[],
                     outputs=[enhancement_strength, object_focus], queue=False,
                 )
-                gr.Markdown("Soft / Strong: Krea 2, Qwen 2.1, MOSS Image. Adaptive / Advanced: Krea 2 only.")
+                gr.Markdown("Soft / Strong: Krea 2, Qwen 2.1, MOSS Image. Adaptive / Advanced: Krea 2 only. Attention: MOSS Image only (experimental, text-to-image).")
                 with gr.Group(visible=False) as advanced_group:
                     with gr.Accordion("Advanced — Krea 2 Layer Weights", open=True):
                         gr.Markdown("1.0 = original weight; 0 = suppress at Strength 1.0. "
