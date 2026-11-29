@@ -737,7 +737,7 @@ class Script(scripts.Script):
                     elem_id=f"fap_gen_enhance_{suffix}",
                 )
                 enhancement_mode = gr.Radio(
-                    label="Enhancement Mode", choices=["Soft", "Strong"], value="Soft",
+                    label="Enhancement Mode", choices=["Soft", "Strong", "Adaptive", "Advanced"], value="Soft",
                     elem_id=f"fap_gen_mode_{suffix}",
                 )
                 with gr.Row():
@@ -754,7 +754,39 @@ class Script(scripts.Script):
                     lambda: (1.15, 1.15), inputs=[],
                     outputs=[enhancement_strength, object_focus], queue=False,
                 )
-                gr.Markdown("Experimental: Krea 2, Qwen 2.1, MOSS Image. Works with the main image prompt.")
+                gr.Markdown("Soft / Strong: Krea 2, Qwen 2.1, MOSS Image. Adaptive / Advanced: Krea 2 only.")
+                with gr.Group(visible=False) as advanced_group:
+                    with gr.Accordion("Advanced — Krea 2 Layer Weights", open=True):
+                        gr.Markdown("1.0 = original weight; 0 = suppress at Strength 1.0. "
+                                    "Strength blends the manual weights; Object Focus is not used in Advanced.")
+                        layer_weights = []
+                        for row_index in range(4):
+                            with gr.Row():
+                                for column_index in range(3):
+                                    tap = row_index * 3 + column_index
+                                    layer_weights.append(gr.Slider(
+                                        label=f"Tap {tap + 1:02d}", minimum=0.0, maximum=5.0,
+                                        step=0.05, value=1.0,
+                                        elem_id=f"fap_krea_tap_{suffix}_{tap}",
+                                    ))
+                        preserve_rms = gr.Checkbox(
+                            label="Preserve Conditioning RMS", value=True,
+                            elem_id=f"fap_krea_rms_{suffix}",
+                        )
+                        with gr.Row():
+                            reset_layers = gr.Button("Reset Layer Weights", size="sm")
+                            load_profile = gr.Button("Load Strong Profile", size="sm")
+                        reset_layers.click(
+                            lambda: (1.0,) * 12, inputs=[], outputs=layer_weights, queue=False,
+                        )
+                        load_profile.click(
+                            lambda: tuple(generation_enhancer.strong_profile()),
+                            inputs=[], outputs=layer_weights, queue=False,
+                        )
+                enhancement_mode.change(
+                    lambda value: gr.update(visible=value == "Advanced"),
+                    inputs=[enhancement_mode], outputs=[advanced_group], queue=False,
+                )
 
             # The private runtime is managed by the extension; no maintenance
             # controls or internal paths are shown in the generation UI.
@@ -857,11 +889,14 @@ class Script(scripts.Script):
             )
 
         # Only image enhancement settings enter native image sampling.
-        return [enhance_image, enhancement_strength, object_focus, enhancement_mode]
+        return [enhance_image, enhancement_strength, object_focus, enhancement_mode,
+                preserve_rms, *layer_weights]
 
     def process_before_every_sampling(self, p, enabled=False, strength=1.15,
-                                      focus=1.15, mode="Soft", *args, **kwargs):
-        generation_enhancer.configure(p, enabled, strength, focus, mode)
+                                      focus=1.15, mode="Soft", preserve_rms=True,
+                                      *layer_weights, **kwargs):
+        generation_enhancer.configure(p, enabled, strength, focus, mode,
+                                      preserve_rms, layer_weights)
 
     def postprocess(self, p, processed, *args):
         generation_enhancer.detach(p)

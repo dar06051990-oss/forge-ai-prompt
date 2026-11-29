@@ -147,6 +147,102 @@ def blend_krea_projection(reference, candidate, rows):
     return result
 
 
+def strong_profile():
+    """The existing Strong depth curve, exposed as editable target weights."""
+    return [round((0.35 + 4.1 * math.sin(i / 11 * (2 * math.pi / 3)) ** 2) / 0.05) * 0.05
+            for i in range(12)]
+
+
+def _layer_weights(values):
+    if not isinstance(values, (tuple, list)) or len(values) != 12:
+        return (1.0,) * 12
+    result = []
+    for value in values:
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 1.0
+        result.append(max(0.0, min(5.0, value)) if math.isfinite(value) else 1.0)
+    return tuple(result)
+
+
+def _match_rms(candidate, reference):
+    # One scalar per sample. Do not rescale an empty or zero candidate.
+    axes = tuple(range(1, reference.ndim))
+    original = reference.square().mean(dim=axes, keepdim=True).sqrt()
+    current = candidate.square().mean(dim=axes, keepdim=True).sqrt()
+    import torch
+    return torch.where(current > 1e-8, candidate * (original / current.clamp_min(1e-8)),
+                       reference)
+
+
+def adaptive_taps(features, strength, focus, rows, weights=None, preserve_rms=True):
+    """Rebalance the native 12-tap projector input; never modify negative rows."""
+    import torch
+    if (not torch.is_tensor(features) or features.ndim != 4
+            or features.shape[-1] != 12 or not features.is_floating_point()
+            or not rows or strength <= 0):
+        return features
+    x = features[rows].float()
+    if weights is not None:
+        values = _layer_weights(weights)
+        if all(v == 1.0 for v in values):
+            return features
+        target = torch.tensor(values, device=x.device, dtype=x.dtype)
+        # Strength 1 is exact manual weighting; 0 is the native projection.
+        gain = (1 + strength * (target - 1)).clamp(0, 9)
+        changed = x * gain
+    else:
+        # Energy-adaptive depth bias: favour intermediate/deeper features
+        # without allowing a high-energy tap to dominate purely by magnitude.
+        depth = torch.linspace(0, 1, 12, device=x.device, dtype=x.dtype)
+        bias = 0.7 + 0.85 * torch.sin(math.pi * (0.15 + 0.75 * depth)).square()
+        energy = x.square().mean(dim=(1, 2), keepdim=True).sqrt()
+        relative = energy / energy.mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        balance = relative.clamp(0.25, 4).pow(-0.25)
+        target = bias * balance
+        gain = (1 + strength * (target - 1)).clamp(0.1, 3.5)
+        changed = x * gain
+        if focus > 0:
+            token_energy = (x - x.mean(dim=1, keepdim=True)).square().mean(
+                dim=(2, 3), keepdim=True).sqrt()
+            salience = (token_energy / token_energy.mean(dim=1, keepdim=True).clamp_min(1e-6) - 1).clamp(-1, 1)
+            changed = changed * (1 + 0.25 * strength * focus * salience).clamp(0.1, 2.0)
+    if preserve_rms:
+        changed = _match_rms(changed, x)
+    changed = changed.to(features.dtype)
+    if not bool(torch.isfinite(changed).all()):
+        return features
+    result = features.clone()
+    result[rows] = changed
+    return result
+
+
+def blend_adaptive_projection(reference, candidate, rows, preserve_rms=True, manual=False):
+    import torch
+    if (not torch.is_tensor(reference) or not torch.is_tensor(candidate)
+            or reference.shape != candidate.shape or reference.ndim < 2 or not rows):
+        return reference
+    original, changed = reference[rows].float(), candidate[rows].float()
+    if not bool(torch.isfinite(changed).all()):
+        return reference
+    if not manual:
+        # Limit the deviation of automatic rebalancing before final RMS match.
+        axes = tuple(range(1, original.ndim))
+        delta = changed - original
+        rms = original.square().mean(dim=axes, keepdim=True).sqrt().clamp_min(1e-6)
+        drift = delta.square().mean(dim=axes, keepdim=True).sqrt().clamp_min(1e-6)
+        changed = original + delta * (0.75 * rms / drift).clamp(max=1)
+    if preserve_rms:
+        changed = _match_rms(changed, original)
+    changed = changed.to(reference.dtype)
+    if not bool(torch.isfinite(changed).all()):
+        return reference
+    result = reference.clone()
+    result[rows] = changed
+    return result
+
+
 def _target(model):
     from backend.args import dynamic_args
     name = type(model).__name__.lower()
@@ -195,18 +291,26 @@ def detach(p):
         print(f"{PREFIX} Cleanup skipped: {exc}")
 
 
-def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
+def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
+              preserve_rms=True, layer_weights=()):
     detach(p)
     if not enabled or _value(strength) == 0:
         return
     strength, focus = _value(strength), _value(focus)
-    mode = "Strong" if mode == "Strong" else "Soft"
+    mode = mode if mode in ("Soft", "Strong", "Adaptive", "Advanced") else "Soft"
+    layer_weights = _layer_weights(layer_weights)
+    if mode == "Advanced" and all(v == 1.0 for v in layer_weights):
+        return
+    preserve_rms = bool(preserve_rms) if mode == "Advanced" else True
     try:
         from backend.args import dynamic_args
         unet = _unet(p)
         target, label = _target(unet.get_model_object("diffusion_model"))
         if target is None or not hasattr(target, "register_forward_hook"):
             print(f"{PREFIX} Unsupported model; unchanged.")
+            return
+        if mode in ("Adaptive", "Advanced") and label != "Krea 2":
+            print(f"{PREFIX} {mode} is Krea 2 only; unchanged.")
             return
         # Do not modify image-reference tokens in Qwen edit workflows.
         if label == "Qwen 2.1" and (getattr(dynamic_args, "image_slots", None)
@@ -294,7 +398,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                     projector = getattr(module, "projector", None)
                     if not hasattr(projector, "register_forward_pre_hook"):
                         if not warned:
-                            print(f"{PREFIX} Krea tap projector not found; Strong skipped.")
+                            print(f"{PREFIX} Krea tap projector not found; {mode} skipped.")
                             warned = True
                         return reference
                     used = False
@@ -306,7 +410,14 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                         x = inputs[0]
                         if x.ndim != 4 or x.shape[0] != reference.shape[0]:
                             return None
-                        changed = reweight_krea_taps(x, strength, rows)
+                        if mode == "Strong":
+                            changed = reweight_krea_taps(x, strength, rows)
+                        else:
+                            changed = adaptive_taps(
+                                x, strength, focus, rows,
+                                weights=layer_weights if mode == "Advanced" else None,
+                                preserve_rms=preserve_rms,
+                            )
                         if changed is x:
                             return None
                         used = True
@@ -316,7 +427,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                     # pass through the native module with a temporary depth
                     # hook. Calling forward directly avoids recursion.
                     second_args, second_kwargs = args, kwargs
-                    if focus > 0:
+                    if mode == "Strong" and focus > 0:
                         if args and torch.is_tensor(args[0]):
                             second_args = (enhance_input_features(
                                 args[0], strength, focus, rows, label), *args[1:])
@@ -333,12 +444,22 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                         handle.remove()
                     if not used:
                         if not warned:
-                            print(f"{PREFIX} Krea projector shape unsupported; Strong skipped.")
+                            print(f"{PREFIX} Krea projector shape unsupported; {mode} skipped.")
                             warned = True
                         return reference
-                    result = blend_krea_projection(reference, candidate, rows)
+                    if mode == "Strong":
+                        result = blend_krea_projection(reference, candidate, rows)
+                        detail = "dual projection / tap mixing"
+                    else:
+                        result = blend_adaptive_projection(
+                            reference, candidate, rows, preserve_rms, manual=mode == "Advanced",
+                        )
+                        detail = ("manual 12-tap mixing" if mode == "Advanced" else "adaptive layer rebalance")
+                        detail += f", RMS={'on' if preserve_rms else 'off'}"
                     if result is not reference and not logged:
-                        print(f"{PREFIX} Active: {label}, mode=Strong, strength={strength:.2f}, focus={focus:.2f}, dual projection / tap mixing")
+                        print(f"{PREFIX} Active: {label}, mode={mode}, strength={strength:.2f}, focus={focus:.2f}, {detail}")
+                        if mode == "Advanced":
+                            print(f"{PREFIX} Tap weights: " + " / ".join(f"{v:.2f}" for v in layer_weights))
                         logged = True
                     return result
                 except Exception as exc:
@@ -347,7 +468,7 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                         warned = True
                     return reference
 
-            if mode == "Strong" and label == "Krea 2":
+            if mode in ("Strong", "Adaptive", "Advanced") and label == "Krea 2":
                 handle = target.register_forward_hook(krea_dual_hook, with_kwargs=True)
             elif mode == "Strong":
                 handle = target.register_forward_pre_hook(pre_hook, with_kwargs=True)
@@ -372,5 +493,9 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
             "FAP Object Focus": focus,
             "FAP Enhancement Model": label,
         })
+        if mode in ("Adaptive", "Advanced"):
+            p.extra_generation_params["FAP Preserve RMS"] = preserve_rms
+        if mode == "Advanced":
+            p.extra_generation_params["FAP Krea Tap Weights"] = " / ".join(f"{v:.2f}" for v in layer_weights)
     except Exception as exc:
         print(f"{PREFIX} Setup skipped: {exc}")

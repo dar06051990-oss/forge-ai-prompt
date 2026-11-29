@@ -142,6 +142,45 @@ class TestSettings(unittest.TestCase):
             self.assertFalse(m._forward_hooks)
             self.assertFalse(m.projector._forward_pre_hooks)
             fap.detach(p)
+            for mode in ("Adaptive", "Advanced"):
+                weights = [1.0]*12
+                weights[8] = 3.0
+                fap.configure(p, True, 1.15, 1.15, mode, True, weights)
+                wrapper = p.sd_model.forge_objects.unet.model_options["model_function_wrapper"]
+                result = wrapper(lambda x,t: m(x), {"input":x,"timestep":0,"c":{},"cond_or_uncond":[0,1]})
+                self.assertTrue(torch.equal(result[1], base[1]))
+                self.assertFalse(torch.equal(result[0], base[0]))
+                self.assertAlmostEqual(result[0].norm().item(), base[0].norm().item(), places=4)
+                self.assertFalse(m._forward_hooks)
+                self.assertFalse(m.projector._forward_pre_hooks)
+                self.assertEqual(p.extra_generation_params["FAP Enhancement Mode"], mode)
+                fap.detach(p)
+
+    def test_adaptive_and_manual_taps(self):
+        import torch
+        torch.manual_seed(456)
+        x = torch.randn(2, 8, 16, 12)
+        y = fap.adaptive_taps(x, 1.15, 1.15, [0])
+        self.assertTrue(torch.equal(x[1], y[1]))
+        self.assertFalse(torch.equal(x[0], y[0]))
+        self.assertAlmostEqual(x[0].norm().item(), y[0].norm().item(), places=4)
+        self.assertIs(fap.adaptive_taps(x, 1, 0, [0], [1]*12), x)
+        weights = [1.0]*12
+        weights[3] = 0.0
+        weights[8] = 2.0
+        z = fap.adaptive_taps(x, 1, 0, [0], weights, False)
+        self.assertTrue(torch.equal(z[0,...,3], torch.zeros_like(z[0,...,3])))
+        self.assertTrue(torch.equal(z[0,...,8], x[0,...,8]*2))
+        self.assertTrue(torch.equal(z[0,...,5], x[0,...,5]))
+        self.assertTrue(torch.equal(z[1], x[1]))
+        ref = torch.randn(2, 8, 16)
+        merged = fap.blend_adaptive_projection(ref, ref*2+1, [0])
+        self.assertAlmostEqual(ref[0].norm().item(), merged[0].norm().item(), places=4)
+        self.assertTrue(torch.equal(ref[1], merged[1]))
+        self.assertEqual(len(fap.strong_profile()), 12)
+        self.assertEqual(fap._layer_weights([float("nan")]*12), (1.0,)*12)
+        short = x[..., :11]
+        self.assertIs(fap.adaptive_taps(short, 1, 0, [0]), short)
 
 if __name__ == "__main__":
     unittest.main()
