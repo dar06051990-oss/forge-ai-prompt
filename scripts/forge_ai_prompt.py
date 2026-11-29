@@ -34,7 +34,41 @@ IMAGE_INSTRUCTION = (
     "Write a faithful English image-generation prompt; do not invent an elf, "
     "staff, castle or other details unless they are visible."
 )
+IMAGE_EDIT_SYSTEM = (
+    "TASK MODE: IMAGE WITH USER INSTRUCTIONS. The image is a visual reference, not a "
+    "restriction on the requested final scene. The user's explicit changes take priority "
+    "over the original image and any description-only or fidelity constraints in the "
+    "selected preset below. Use the preset for compatible style, detail and output format. "
+    "Apply the requested changes to the final scene; retain relevant unmodified features. "
+    "If a requested replacement is unspecified, choose a suitable new detail creatively. "
+    "Do not retain removed or replaced objects, background text, or scenery. "
+    "Understand instructions in any language, including Russian. Output only a coherent "
+    "English image-generation prompt describing the final scene, not editing instructions."
+)
 MODE_TO_PRESET = {"Enhance text": "Enhance prompt", "Describe image": "Image to prompt"}
+
+
+def _build_image_request(prompt, system_prompt, include_text):
+    """Keep description-only and user-directed image requests separate."""
+    supplied = (prompt or "").strip()
+    if not include_text or not supplied:
+        return IMAGE_INSTRUCTION, system_prompt
+    preset = (system_prompt or "").strip()
+    system = IMAGE_EDIT_SYSTEM
+    if preset:
+        system += "\n\nSelected preset (apply only compatible instructions):\n" + preset
+    system += (
+        "\n\nFinal task priority: follow the user's requested changes, even if the "
+        "preset asks for exact visual fidelity. Describe only the resulting scene."
+    )
+    user = (
+        "Use the attached image as the visual starting point. Apply the following "
+        "user instructions to create a new image-generation prompt. If the user asks "
+        "for a different background without specifying one, invent a suitable different "
+        "background and omit the original backdrop and its text. "
+        "Return the final English prompt only.\n\nUser instructions:\n" + supplied
+    )
+    return user, system
 
 
 def _default_model_folder():
@@ -421,8 +455,7 @@ def _generate(encoder_root, encoder, clip_type, prompt, system_prompt,
         if mode == "Describe image" and image is None:
             raise ValueError("Describe image requires an uploaded image.")
         if mode == "Describe image":
-            supplied = (prompt or "").strip()
-            prompt = IMAGE_INSTRUCTION + ((" Additional instruction: " + supplied) if include_text and supplied else "")
+            prompt, system_prompt = _build_image_request(prompt, system_prompt, include_text)
             print(f"[Forge AI Prompt] Reference image: {image.width}x{image.height}", flush=True)
         else:
             image = None
