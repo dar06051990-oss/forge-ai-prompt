@@ -91,5 +91,57 @@ class TestSettings(unittest.TestCase):
                 fap.detach(p)
                 self.assertIs(p.sd_model.forge_objects.unet.model_options["model_function_wrapper"], old)
 
+    def test_krea_tap_mixing(self):
+        import torch
+        torch.manual_seed(123)
+        x = torch.randn(2, 8, 16, 12)
+        y = fap.reweight_krea_taps(x, 1.15, [0])
+        self.assertTrue(torch.equal(x[1], y[1]))
+        self.assertFalse(torch.equal(x[0], y[0]))
+        self.assertIs(fap.reweight_krea_taps(x, 0, [0]), x)
+        ref = torch.randn(2, 8, 16)
+        merged = fap.blend_krea_projection(ref, ref * 100, [0])
+        self.assertTrue(torch.equal(merged[1], ref[1]))
+        self.assertLessEqual((merged[0]-ref[0]).norm().item(), 2.001*ref[0].norm().item())
+
+    def test_krea_dual_projection(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        class Fusion(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.projector = torch.nn.Linear(12, 1, bias=False)
+                self.calls = 0
+            def forward(self, x):
+                self.calls += 1
+                y = torch.nn.functional.normalize(x, dim=-1)
+                return self.projector(y.transpose(-2,-1)).squeeze(-1)
+        class FakeUnet:
+            def __init__(self, module, options=None):
+                self.module = module
+                self.model_options = dict(options or {})
+            def clone(self):
+                return FakeUnet(self.module, self.model_options)
+            def get_model_object(self, name):
+                return self.module
+            def set_model_unet_function_wrapper(self, wrapper):
+                self.model_options["model_function_wrapper"] = wrapper
+        m = Fusion()
+        x = torch.randn(2, 8, 12, 16)
+        base = m(x)
+        p = SimpleNamespace(sd_model=SimpleNamespace(forge_objects=SimpleNamespace(
+            unet=FakeUnet(m))), extra_generation_params={})
+        with patch.dict(sys.modules, {"backend.args": SimpleNamespace(dynamic_args=SimpleNamespace())}), patch.object(fap, "_target", return_value=(m, "Krea 2")):
+            fap.configure(p, True, 1.15, 1.15, "Strong")
+            wrapper = p.sd_model.forge_objects.unet.model_options["model_function_wrapper"]
+            result = wrapper(lambda x,t: m(x), {"input":x,"timestep":0,"c":{},"cond_or_uncond":[0,1]})
+            self.assertEqual(m.calls, 3)
+            self.assertTrue(torch.equal(result[1], base[1]))
+            self.assertFalse(torch.equal(result[0], base[0]))
+            self.assertFalse(m._forward_hooks)
+            self.assertFalse(m.projector._forward_pre_hooks)
+            fap.detach(p)
+
 if __name__ == "__main__":
     unittest.main()

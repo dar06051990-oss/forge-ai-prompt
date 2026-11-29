@@ -7,3 +7,7 @@ Test a fixed seed and prompt with the option off and on. Look for the "Active" c
 
 ## Soft and Strong
 Soft is the unchanged first test implementation. Strong alters input conditioning before text projection, emphasizing distinctive tokens and (for Krea) progressively deeper encoder taps. For single-stream architectures it uses adaptive channel energy instead. The default mode is Soft; both sliders remain 1.15. Strong is a new independent algorithm, not a reproduction of Creative Prompt Enhancer. Test identical seed/prompt with disabled, Soft and Strong. Metadata includes the mode. CPU tests include tensor contrast, positive-only batch handling and temporary hook cleanup even after an exception.
+
+
+## Krea 2 Strong revision
+Krea Strong now computes two native TextFusion projections. It applies independently designed smooth depth weights at the projector input, after layerwise processing, and bounds the difference from the regular projection. Soft and Strong for other architectures remain unchanged. The extra TextFusion pass may add generation time. Console confirmation includes `dual projection / tap mixing` only after the projector hook actually modifies a tensor. No original third-party curve or implementation is copied. No GPU validation yet.

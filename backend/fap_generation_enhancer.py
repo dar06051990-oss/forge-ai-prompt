@@ -104,6 +104,49 @@ def enhance_input_features(features, strength, focus, rows, label):
     return result
 
 
+def reweight_krea_taps(features, strength, rows):
+    """Adjust the encoder depth mixture after layerwise normalization."""
+    import torch
+    if (not torch.is_tensor(features) or features.ndim != 4
+            or not features.is_floating_point() or features.shape[-1] < 2
+            or not rows or strength <= 0):
+        return features
+    # Projector layout: batch, token, channel, encoder depth.
+    depth = torch.linspace(0, 1, features.shape[-1], device=features.device,
+                           dtype=torch.float32)
+    # Smooth depth response, stronger in the later encoder representations.
+    # A gentle roll-off at the very end avoids relying on one layer alone.
+    profile = 0.35 + 4.1 * torch.sin(depth * (2.0 * math.pi / 3.0)).square()
+    gain = (1 + strength * (profile - 1)).clamp(0.1, 8.0)
+    changed = (features[rows].float() * gain).to(features.dtype)
+    if not bool(torch.isfinite(changed).all()):
+        return features
+    result = features.clone()
+    result[rows] = changed
+    return result
+
+
+def blend_krea_projection(reference, candidate, rows):
+    import torch
+    if (not torch.is_tensor(reference) or not torch.is_tensor(candidate)
+            or candidate.shape != reference.shape or reference.ndim < 2 or not rows):
+        return reference
+    orig = reference[rows].float()
+    delta = candidate[rows].float() - orig
+    if not bool(torch.isfinite(delta).all()):
+        return reference
+    axes = tuple(range(1, orig.ndim))
+    baseline = orig.square().mean(dim=axes, keepdim=True).sqrt().clamp_min(1e-6)
+    drift = delta.square().mean(dim=axes, keepdim=True).sqrt().clamp_min(1e-6)
+    # More permissive than Soft, but bounded even at maximum strength.
+    merged = (orig + delta * (2.0 * baseline / drift).clamp(max=1.0)).to(reference.dtype)
+    if not bool(torch.isfinite(merged).all()):
+        return reference
+    result = reference.clone()
+    result[rows] = merged
+    return result
+
+
 def _target(model):
     from backend.args import dynamic_args
     name = type(model).__name__.lower()
@@ -239,7 +282,74 @@ def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft"):
                         warned = True
                     return None
 
-            if mode == "Strong":
+            def krea_dual_hook(module, args, kwargs, reference):
+                nonlocal warned, logged
+                try:
+                    import torch
+                    if not torch.is_tensor(reference):
+                        return reference
+                    rows = _positive_rows(flags, reference.shape[0])
+                    if not rows:
+                        return reference
+                    projector = getattr(module, "projector", None)
+                    if not hasattr(projector, "register_forward_pre_hook"):
+                        if not warned:
+                            print(f"{PREFIX} Krea tap projector not found; Strong skipped.")
+                            warned = True
+                        return reference
+                    used = False
+
+                    def mix_hook(layer, inputs):
+                        nonlocal used
+                        if not inputs or not torch.is_tensor(inputs[0]):
+                            return None
+                        x = inputs[0]
+                        if x.ndim != 4 or x.shape[0] != reference.shape[0]:
+                            return None
+                        changed = reweight_krea_taps(x, strength, rows)
+                        if changed is x:
+                            return None
+                        used = True
+                        return (changed, *inputs[1:])
+
+                    # The regular projection has already run. Run a second
+                    # pass through the native module with a temporary depth
+                    # hook. Calling forward directly avoids recursion.
+                    second_args, second_kwargs = args, kwargs
+                    if focus > 0:
+                        if args and torch.is_tensor(args[0]):
+                            second_args = (enhance_input_features(
+                                args[0], strength, focus, rows, label), *args[1:])
+                        elif not args:
+                            key = next((k for k in ("x", "x_in", "hidden_states", "input")
+                                        if torch.is_tensor(kwargs.get(k))), None)
+                            if key is not None:
+                                second_kwargs = {**kwargs, key: enhance_input_features(
+                                    kwargs[key], strength, focus, rows, label)}
+                    handle = projector.register_forward_pre_hook(mix_hook)
+                    try:
+                        candidate = module.forward(*second_args, **second_kwargs)
+                    finally:
+                        handle.remove()
+                    if not used:
+                        if not warned:
+                            print(f"{PREFIX} Krea projector shape unsupported; Strong skipped.")
+                            warned = True
+                        return reference
+                    result = blend_krea_projection(reference, candidate, rows)
+                    if result is not reference and not logged:
+                        print(f"{PREFIX} Active: {label}, mode=Strong, strength={strength:.2f}, focus={focus:.2f}, dual projection / tap mixing")
+                        logged = True
+                    return result
+                except Exception as exc:
+                    if not warned:
+                        print(f"{PREFIX} Krea dual projection skipped: {exc}")
+                        warned = True
+                    return reference
+
+            if mode == "Strong" and label == "Krea 2":
+                handle = target.register_forward_hook(krea_dual_hook, with_kwargs=True)
+            elif mode == "Strong":
                 handle = target.register_forward_pre_hook(pre_hook, with_kwargs=True)
             else:
                 handle = target.register_forward_hook(hook)
