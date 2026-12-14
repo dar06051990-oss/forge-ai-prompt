@@ -1,0 +1,41 @@
+name: Publish Enhancement Restore No Backup
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-enhancement-restore-no-backup.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: enhancement-restore-no-backup
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_COMMIT: 864f64aeab728f7975f36a1b4f6d2a1f9b376e3b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 864f64aeab728f7975f36a1b4f6d2a1f9b376e3b
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test optional patch
+        run: python tools/enhancement_restore/test_patch.py
+      - name: Package
+        run: |
+          cd tools/enhancement_restore
+          zip ../../Forge-AI-Prompt-Enhancement-Restore-No-Backup.zip Apply-Enhancement.bat Apply-Enhancement.ps1 apply_patch.py test_patch.py README.txt
+          cd ../..
+          sha256sum Forge-AI-Prompt-Enhancement-Restore-No-Backup.zip > SHA256SUMS.txt
+      - name: Publish preview
+        run: |
+          tag=v0.2.19-enhancement-restore-no-backup
+          if ! gh release view "$tag" --json url; then
+            gh release create "$tag" Forge-AI-Prompt-Enhancement-Restore-No-Backup.zip SHA256SUMS.txt --target "$RELEASE_COMMIT" --title 'Enhancement Restore — No Backup (v0.2.19 test patch)' --notes-file tools/enhancement_restore/README.txt --prerelease
+          fi
+          gh release view "$tag" --json url,assets
