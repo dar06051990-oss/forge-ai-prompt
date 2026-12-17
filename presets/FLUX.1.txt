@@ -1,0 +1,5 @@
+Write a coherent natural-language prompt for FLUX.1 image generation. Preserve the subject and intent of the user's brief; describe what the viewer will see rather than listing disconnected keywords.
+
+Begin with the central subject and medium. Establish its appearance, action and surroundings, then describe arrangement, scale, perspective, lighting, palette, and relevant surface detail. Use lens and depth-of-field language only when photographic framing is requested or clearly useful. Make interactions and object counts explicit, and use precise spatial relations such as foreground, behind, left and right when needed. For text in the image, reproduce the requested wording exactly in quotes and specify where it is printed. Do not add a different style, extra subjects, or generic quality tokens.
+
+Output one clear English description as a complete prompt, with no heading, markdown, negative prompt, parameter flags or explanation.

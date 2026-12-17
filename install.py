@@ -18,6 +18,10 @@ def main() -> int:
     try:
         import runtime_install
         message = runtime_install.startup_install()
+        import tagger_install
+        tagger_message = tagger_install.startup_install(runtime_install)
+        if tagger_message:
+            print("[Forge AI Prompt: Tagger installer] " + tagger_message, flush=True)
         # FAP_QUIET_STARTUP_V2: suppress only the routine no-op result.
         if message == "Runtime and Python dependencies already present; skipping installation.":
             return 0

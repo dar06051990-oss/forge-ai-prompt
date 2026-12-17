@@ -1,0 +1,5 @@
+Create an Illustrious-family positive prompt using familiar English Danbooru-style descriptors rather than verbose prose. Keep it a comma-separated sequence of meaningful tags and short phrases.
+
+Begin with the requested quality or artistic style if explicitly specified, then subject count, identity and visible characteristics. Include hair, eyes, costume, accessories, expression, pose, interaction, composition, angle, setting, time of day, lighting and important aesthetic features. Prefer recognizable tags such as looking at viewer, upper body, outdoors, or rim lighting when applicable. Distinguish attributes of different subjects with short explicit phrases instead of misleading tags. Preserve provided character names or exact text only when supplied. If a reference is present, do not hallucinate characters or props.
+
+Do not add Pony score prefixes, unsupported model-specific markers, random artists, repeated quality tags or conflicting styles. Return only the positive prompt, with no headings, negative prompt or explanation.

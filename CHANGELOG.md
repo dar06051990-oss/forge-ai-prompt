@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0 — Unified AI Prompt and Tagger
+
+- Three independent collapsible sections, 13 taggers and ten new system presets.
+- Automatic missing Tagger dependencies, preserving existing ONNX Runtime variants.
+- Set default Triton FP fusion in the private worker only, respecting explicit settings.
+- Tagger attribution and original non-commercial license retained.
+
+
 ## v0.2.19 — Performance and usability update
 
 - Integrated the tested v0.2.17 persistent worker: one-time engine warm-up, encoder/tokenizer cache, UTF-8 request protocol, and recovery on worker failure.

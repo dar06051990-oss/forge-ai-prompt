@@ -1,6 +1,6 @@
 # Forge AI Prompt — описание на русском
 
-**Forge AI Prompt v0.2.19** — локальный генератор и улучшатель промптов для **Forge Neo**, встроенный в панели **txt2img** и **img2img**.
+**Forge AI Prompt v0.3.0** — локальный генератор и улучшатель промптов для **Forge Neo**, встроенный в панели **txt2img** и **img2img**.
 
 Возможности: улучшение коротких запросов, описание изображений, поддержка русского и английского ввода, встроенные и пользовательские пресеты, копирование текста, отправка результата в промпт Forge, отображение прогресса в консоли и освобождение видеопамяти перед генерацией текста.
 
@@ -40,3 +40,8 @@
 ## Лицензия
 
 Forge AI Prompt распространяется на условиях **GNU GPL v3.0**. Полный текст — в [LICENSE](LICENSE).
+
+
+## Integrated Tagger Prompt (2026-12-17)
+
+See [Tagger documentation](TAGGER_README.md) and [original project](https://github.com/abzaloff/tagger_prompt). Tagger code by abzaloff and modified for this release remains subject to [its non-commercial license](TAGGER_LICENSE.md); the original Forge AI Prompt code retains its own license. Disable the standalone tagger before installing. Move `models/taggers_prompt_models` to `models/ai_prompt`. Missing tagger libraries are installed automatically; existing ONNX Runtime distributions are not replaced.

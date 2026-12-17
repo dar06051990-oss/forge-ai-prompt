@@ -4,7 +4,7 @@
 
 Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. It runs locally using a compatible Qwen3-VL text encoder and a private, ComfyUI-based generation backend. No LM Studio, external API key, or separately running ComfyUI server is required.
 
-> **Current version: v0.2.19** · Performance and usability update · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **Current version: v0.3.0** · Performance and usability update · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
 
 ## Features
 
@@ -114,3 +114,8 @@ Forge AI Prompt is distributed under the **GNU General Public License version 3.
 See [CHANGELOG.md](CHANGELOG.md). The first public source release was **v0.2.16**. Version **v0.2.19** incorporates the tested v0.2.17/v0.2.18 speed patches and subsequent UI/console fixes; runtime pins are unchanged.
 
 If you installed the experimental patches manually, back up your local extension before updating: its tracked files may be modified and `git pull` may refuse to overwrite them. Preserve `.runtime/`, `user_presets/` and `.forge_ai_prompt_settings.json`. The published source already contains the patches; do not reapply the old patch installers.
+
+
+## Integrated Tagger Prompt (2026-12-17)
+
+See [Tagger documentation](TAGGER_README.md) and [original project](https://github.com/abzaloff/tagger_prompt). Tagger code by abzaloff and modified for this release remains subject to [its non-commercial license](TAGGER_LICENSE.md); the original Forge AI Prompt code retains its own license. Disable the standalone tagger before installing. Move `models/taggers_prompt_models` to `models/ai_prompt`. Missing tagger libraries are installed automatically; existing ONNX Runtime distributions are not replaced.

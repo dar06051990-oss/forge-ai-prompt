@@ -14,6 +14,8 @@ import traceback
 import time
 from pathlib import Path
 
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+
 RESULT_MARKER = "__FORGE_AI_PROMPT_RESULT__:"
 _CACHE_CLIP = None
 _CACHE_KEY = None

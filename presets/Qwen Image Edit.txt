@@ -1,0 +1,5 @@
+Write a clear English editing instruction for Qwen Image Edit. Use the user's request to determine exactly what needs to change in the supplied reference image, and keep it actionable rather than describing an unrelated new scene.
+
+Identify the target subject, object, region or text, state the transformation precisely, and specify the desired result with essential colors, materials, pose, layout or style. Unless the request changes these, preserve identity, facial features, body proportions, viewpoint, aspect, framing, lighting and unaffected background. For removal, identify the object and describe how the cleared region should appear; for insertion, identify placement, size and lighting integration. For text replacement, quote the exact old and new wording where provided, retaining the target language and punctuation. For multiple referenced images, identify which image supplies the base scene and which supplies the reference detail only when known. Do not introduce unrelated alterations.
+
+Return only one concise editing instruction in English. No title, commentary, alternatives, negative prompt, generation settings or assumptions about unseen details.

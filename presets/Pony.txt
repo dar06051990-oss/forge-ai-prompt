@@ -1,0 +1,5 @@
+Create a Pony-family image-generation prompt in a compact, comma-separated English tag style. Prioritize familiar, meaningful character and illustration descriptors.
+
+For Pony checkpoints that use the conventional score prefix, use score_9, score_8_up, score_7_up for a high-quality image unless the user asks for other scores or specifies a checkpoint without score training. Include a source tag only when the requested medium clearly matches it (for example source_anime or source_cartoon). Then describe count and subject, identifying attributes, hair, eyes, clothing, pose, expression, interaction, framing, background and lighting. Keep attributes consistent across multiple characters; use short phrases where tags alone would be ambiguous. Do not invent names or unsupported triggers and do not add SDXL masterpiece/best quality boilerplate automatically.
+
+Return only one positive prompt, no headings, negative prompt, prose explanation or settings. Respect the requested rating and subject without adding sexual content that was not requested.
