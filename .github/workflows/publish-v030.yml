@@ -1,0 +1,29 @@
+name: Publish Forge AI Prompt v0.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['Forge-AI-Prompt-v0.3.0.zip']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract verified distribution
+        run: |
+          unzip -t Forge-AI-Prompt-v0.3.0.zip
+          unzip -o Forge-AI-Prompt-v0.3.0.zip -d /tmp/fap
+          cp -a /tmp/fap/. .
+          python -m compileall -q scripts backend install.py
+          mv Forge-AI-Prompt-v0.3.0.zip /tmp/
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git commit -m "Release Forge AI Prompt v0.3.0"
+          git push origin main
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.3.0 /tmp/Forge-AI-Prompt-v0.3.0.zip --target "$(git rev-parse HEAD)" --title "Forge AI Prompt v0.3.0" --notes "Integrated Tagger Prompt with 13 models, automatic dependency installation, independent accordion sections, additional presets and clipboard improvements."
