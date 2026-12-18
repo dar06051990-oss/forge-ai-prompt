@@ -35,3 +35,6 @@ outputs/
 *.fap_dynamic_pending
 *.fap_console_pending
 *.fap_quiet_startup_pending
+
+# Local JSON Builder preferences
+json_builder_settings.json

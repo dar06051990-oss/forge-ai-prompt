@@ -4,7 +4,7 @@
 
 Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. It runs locally using a compatible Qwen3-VL text encoder and a private, ComfyUI-based generation backend. No LM Studio, external API key, or separately running ComfyUI server is required.
 
-> **Current version: v0.3.0** · Performance and usability update · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **Current version: v0.4.0** · JSON Builder Plus · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
 
 ## Features
 
@@ -19,13 +19,14 @@ Forge AI Prompt turns short instructions into detailed image-generation prompts,
 - **Dynamic VRAM (AIMDO):** Uses ComfyUI's dynamic model patcher when supported; automatically falls back to the legacy loader if initialization is unavailable.
 - **Console progress:** Model loading, cache hits, token progress, elapsed time and tokens/s appear in the Forge console. Routine backend startup diagnostics and no-op installer messages are suppressed; warnings and errors remain visible.
 - **VRAM handoff:** Releases Forge's currently loaded image-generation weights only when **Generate Text** is pressed. Forge reloads the selected checkpoint when image generation resumes.
+- **JSON Builder Plus:** Build and edit MOSS structured prompts with independent DINO/Florence detection, optional local ADetailer specialists, region Tagger/Qwen descriptions, an expandable editor and native prompt + resolution transfer. See the [JSON Builder guide](JSON_BUILDER.md).
 - **Automatic setup:** Forge invokes `install.py` at startup to verify or restore missing local backend components and dependencies.
 
 ## Requirements
 
 - A working installation of **Forge Neo** with its own Python environment and GPU dependencies already installed.
 - An internet connection for the **first installation** or a repair of missing backend files/packages.
-- A compatible **generation-capable** text encoder in `.safetensors` format. The configuration tested in development uses `qwen3-vl-4b-heretic.safetensors`. **Model weights are not included or downloaded automatically.**
+- A compatible **generation-capable** text encoder in `.safetensors` format. The configuration tested in development uses `qwen3-vl-4b-heretic.safetensors`. **Text encoder weights are not included or downloaded automatically.** Tagger and supported detection models are downloaded on demand; see their documentation.
 - Sufficient GPU memory for the chosen text encoder. The tested setup uses an NVIDIA GPU with 12 GB VRAM; other configurations may behave differently.
 
 ## Installation
@@ -74,6 +75,10 @@ To make GPU memory available for text generation, the extension unloads Forge's 
 
 In user-reported development tests on an RTX 4070, the initial text request took 35.0 seconds in v0.2.16 (303 tokens) and 12.83 seconds in v0.2.18 (342 tokens); after image generation, the persistent-worker-only build took 34.03 seconds and the Dynamic VRAM build took 11.87 seconds (303 and 350 tokens respectively). These are observed individual runs, not a controlled benchmark or a performance guarantee.
 
+### JSON Builder Plus
+
+Open **AI Prompt → JSON Builder Plus** in either generation tab. Upload or paste a reference, then use **Detect Objects**, edit regions, and independently run **Tag Selected/All/Scene** or **Describe Selected/All/Scene**. Use **Expand** for a larger editor, set the target size and click **Send to Prompt** to send both the MOSS JSON and the resolution. Read the [full guide](JSON_BUILDER.md) for precise workflows, dependencies and limitations.
+
 ## Troubleshooting
 
 - **No text encoder in the dropdown:** Put a compatible `.safetensors` model in Forge's default text encoder directory and click **Refresh**. The dropdown does not download models.
@@ -93,6 +98,11 @@ In user-reported development tests on an RTX 4070, the initial text request took
 | `backend/fap_worker_client.py` | Worker lifecycle, UTF-8 request protocol, and safe restart |
 | `backend/runtime_install.py` | Downloads/verifies pinned Comfy Python sources and missing libraries |
 | `backend/fap_preset_store.py` | Preset management |
+| `backend/fap_json_builder.py`, `backend/fap_region_analysis.py` | JSON Builder independent detection and descriptions |
+| `backend/fap_object_filter.py`, `backend/fap_detector.py` | Local object detectors |
+| `backend/fap_resolution_transfer.py` | Native Forge prompt and resolution transfer |
+| `javascript/fap_json_builder.js` | Interactive composition editor |
+| `json_builder_settings.json` | Local JSON Builder settings; not committed to Git |
 | `javascript/fap_preset_modal.js` | Preset editor dialog |
 | `presets/` | Bundled system prompts |
 | `.runtime/` | Locally installed backend; **not** committed to Git |
@@ -113,7 +123,7 @@ Forge AI Prompt is distributed under the **GNU General Public License version 3.
 
 See [CHANGELOG.md](CHANGELOG.md). The first public source release was **v0.2.16**. Version **v0.2.19** incorporates the tested v0.2.17/v0.2.18 speed patches and subsequent UI/console fixes; runtime pins are unchanged.
 
-If you installed the experimental patches manually, back up your local extension before updating: its tracked files may be modified and `git pull` may refuse to overwrite them. Preserve `.runtime/`, `user_presets/` and `.forge_ai_prompt_settings.json`. The published source already contains the patches; do not reapply the old patch installers.
+If you installed the experimental patches manually, back up your local extension before updating: its tracked files may be modified and `git pull` may refuse to overwrite them. Preserve `.runtime/`, `user_presets/`, `.forge_ai_prompt_settings.json` and `json_builder_settings.json`. The published source already contains the patches; do not reapply the old patch installers.
 
 
 ## Integrated Tagger Prompt (2026-12-17)

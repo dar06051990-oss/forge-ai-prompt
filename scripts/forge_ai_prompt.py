@@ -24,6 +24,8 @@ import fap_worker_client
 import fap_generation_enhancer as generation_enhancer
 from fap_clipboard import native_image
 from fap_tagger import build_tagger_ui
+import fap_json_builder
+from fap_encoder_catalog import resolve_encoder
 
 LOCK = threading.Lock()
 ENCODER_SUFFIXES = {".safetensors"}
@@ -165,6 +167,8 @@ def _warmup_worker(*_args, **_kwargs):
 try:
     from modules import script_callbacks
     script_callbacks.on_app_started(_warmup_worker)
+    from fap_resolution_transfer import after_component as _bind_json_resolution
+    script_callbacks.on_after_component(_bind_json_resolution)
 except (ImportError, AttributeError):
     pass
 
@@ -415,32 +419,25 @@ def _on_image_change(image, mode):
 
 def _generate(encoder_root, encoder, clip_type, prompt, system_prompt,
               image, max_tokens, temperature, top_k, top_p, thinking,
-              mode="Enhance text", include_text=False):
+              mode="Enhance text", include_text=False, *, raise_errors=False):
     """Generate text; user-visible diagnostics go to the Forge console."""
     print(f"[Forge AI Prompt] Generate clicked. Mode: {mode}", flush=True)
     tmp_name = ""
     try:
         if not runtime_install.ready():
             raise RuntimeError("Local generation components are missing. Restart Forge to run automatic installation; see the console log.")
-        if mode == "Describe image" and image is None:
+        if mode in ("Describe image", "JSON layout") and image is None:
             raise ValueError("Describe image requires an uploaded image.")
         if mode == "Describe image":
             supplied = (prompt or "").strip()
             prompt = IMAGE_INSTRUCTION + ((" Additional instruction: " + supplied) if include_text and supplied else "")
             print(f"[Forge AI Prompt] Reference image: {image.width}x{image.height}", flush=True)
+        elif mode == "JSON layout":
+            prompt = "Analyze the attached image and return the requested JSON layout. " + (prompt or "")
         else:
             image = None
-        if not encoder:
-            raise ValueError("No text encoder selected. Click Refresh if necessary.")
-        if not (encoder_root or "").strip():
-            raise ValueError("Text encoder folder is empty.")
-        root = Path(encoder_root.strip().strip('"')).expanduser().resolve()
-        available = _scan_models(str(root))
-        if not isinstance(encoder, str) or encoder not in available:
-            raise ValueError("The selected encoder is not in the current model list. Click Refresh.")
-        target = root / encoder
-        if not target.is_file() or target.suffix.lower() not in ENCODER_SUFFIXES:
-            raise ValueError(f"Selected encoder cannot be accessed: {target}")
+        root, encoder, target = resolve_encoder(encoder_root, encoder)
+        print(f"[Forge AI Prompt] Encoder file: {target}", flush=True)
         payload = {
             "comfy_root": str(runtime_install.CORE),
             "encoder_root": str(root), "encoder_file": str(target),
@@ -482,9 +479,13 @@ def _generate(encoder_root, encoder, clip_type, prompt, system_prompt,
         return output
     except subprocess.TimeoutExpired:
         print("[Forge AI Prompt] ERROR: Timeout after 600 seconds. Worker was stopped.", flush=True)
+        if raise_errors:
+            raise RuntimeError("Encoder generation timed out after 600 seconds.") from None
         return ""
     except Exception as exc:
         print(f"[Forge AI Prompt] ERROR: {type(exc).__name__}: {exc}", flush=True)
+        if raise_errors:
+            raise
         return ""
     finally:
         if tmp_name:
@@ -894,6 +895,8 @@ class Script(scripts.Script):
                     inputs=[enhancement_mode], outputs=[advanced_group], queue=False,
                 )
 
+
+            fap_json_builder.build(suffix, parent_prompt, _generate, encoder_root, models, selected, LOADER_TYPES, clip_default, _fap_paste_clipboard, _FAP_CLIPBOARD_JS, STATE)
 
         # Only image enhancement settings enter native image sampling.
         return [enhance_image, enhancement_strength, object_focus, enhancement_mode,

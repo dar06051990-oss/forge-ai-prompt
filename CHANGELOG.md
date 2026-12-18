@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0 — JSON Builder Plus
+
+- Integrated the complete tested Preview 1–16 development series into the unified extension.
+- Independent Grounding DINO Base/Tiny and Florence-2 detection, optional existing ADetailer specialists, multiscale detail search and manual region editing.
+- Tagger and optional Qwen descriptions run independently on selected regions, all regions or the full scene. Region identity checks prevent stale description results from overwriting edits.
+- Native MOSS JSON import/export, expanded editor, resolution presets, orientation switch and aspect-ratio lock.
+- Native Gradio transfer sends prompt and resolution together; removed automatic synchronization and redundant Apply Analysis / Send Resolution buttons.
+- Automatic detector dependency checks, server-side encoder discovery, compatible resolution transfer with RAP v1.1.1.
+- Retained AI Prompt, Tagger Prompt, image generation enhancement, runtime pins and existing license notices.
+
 ## v0.3.0 — Unified AI Prompt and Tagger
 
 - Three independent collapsible sections, 13 taggers and ten new system presets.
