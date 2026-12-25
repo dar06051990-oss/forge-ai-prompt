@@ -4,8 +4,8 @@
 
 Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. It runs locally using a compatible Qwen3-VL text encoder and a private, ComfyUI-based generation backend. No LM Studio, external API key, or separately running ComfyUI server is required.
 
-> **Latest packaged release: v0.4.0** · JSON Builder Plus · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
-> **Main branch: MOSS Guidance Preview 5** · Experimental image-generation enhancement for native MOSS Image, plus prompt navigation improvements. See the [Russian testing guide](README_MOSS_GUIDANCE_TEST_RU.md).
+> **Current version: v0.4.1** · JSON Builder Plus + MOSS Guidance · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **MOSS Guidance Preview 5** · Experimental image-generation enhancement for native MOSS Image, plus prompt navigation improvements. See the [Russian testing guide](README_MOSS_GUIDANCE_TEST_RU.md).
 
 ## MOSS Guidance Preview 5
 

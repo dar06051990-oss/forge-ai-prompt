@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — MOSS Guidance Preview 5
+## v0.4.1 — MOSS Guidance Preview 5
 
 - Added experimental native MOSS Image guidance: APG, Simple SLG, Standard SLG, Prompt Reinjection and Attend-and-Excite; retired the previous MOSS Attention mode.
 - Added optional automatic text/JSON subject selection and verified slow Qwen token alignment for Attend-and-Excite.
