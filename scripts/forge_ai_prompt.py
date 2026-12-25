@@ -844,7 +844,7 @@ class Script(scripts.Script):
                     elem_id=f"fap_gen_enhance_{suffix}",
                 )
                 enhancement_mode = gr.Radio(
-                    label="Enhancement Mode", choices=["Soft", "Strong", "Adaptive", "Advanced", "Attention"], value="Soft",
+                    label="Enhancement Mode", choices=["Soft", "Strong", "Adaptive", "Advanced", "APG", "Simple SLG", "Standard SLG", "Prompt Reinjection", "Attend-and-Excite"], value="Soft",
                     elem_id=f"fap_gen_mode_{suffix}",
                 )
                 with gr.Row():
@@ -861,7 +861,8 @@ class Script(scripts.Script):
                     lambda: (1.15, 1.15), inputs=[],
                     outputs=[enhancement_strength, object_focus], queue=False,
                 )
-                gr.Markdown("Soft / Strong: Krea 2, Qwen 2.1, MOSS Image. Adaptive / Advanced: Krea 2 only. Attention: MOSS Image only (experimental, text-to-image).")
+                gr.Markdown("Soft / Strong: Krea 2, Qwen 2.1, MOSS Image. Adaptive / Advanced: Krea 2 only. "
+                            "MOSS Guidance Preview 5: native MOSS Image, text-to-image only. One method at a time. See console SUMMARY for measured prediction changes.")
                 with gr.Group(visible=False) as advanced_group:
                     with gr.Accordion("Advanced — Krea 2 Layer Weights", open=True):
                         gr.Markdown("1.0 = original weight; 0 = suppress at Strength 1.0. "
@@ -890,9 +891,43 @@ class Script(scripts.Script):
                             lambda: tuple(generation_enhancer.strong_profile()),
                             inputs=[], outputs=layer_weights, queue=False,
                         )
+                with gr.Group(visible=False) as moss_group:
+                    with gr.Group(visible=False) as apg_group:
+                        gr.Markdown("APG adjusts CFG guidance without extra model passes. CFG must be above 1. Strength blends the correction up to 1.0.")
+                        with gr.Row():
+                            apg_eta = gr.Slider(label="Parallel guidance (eta)", minimum=0, maximum=1, step=.05, value=.5, elem_id=f"fap_apg_eta_{suffix}")
+                            apg_limit = gr.Slider(label="Guidance norm limit (0 = off)", minimum=0, maximum=30, step=.5, value=0, elem_id=f"fap_apg_limit_{suffix}")
+                            apg_momentum = gr.Slider(label="Momentum", minimum=-.95, maximum=.95, step=.05, value=0, elem_id=f"fap_apg_momentum_{suffix}")
+                    with gr.Group(visible=False) as slg_group:
+                        gr.Markdown("Simple replaces native negative SLG (CFG > 1); identical native settings intentionally give no extra effect. Standard keeps native SLG and adds a skipped positive pass.")
+                        slg_layers = gr.Textbox(label="Layers to skip (zero-based)", value="22", elem_id=f"fap_slg_layers_{suffix}")
+                        slg_scale = gr.Slider(label="SLG scale (Standard only)", minimum=0, maximum=5, step=.1, value=3, elem_id=f"fap_slg_scale_{suffix}")
+                    with gr.Group(visible=False) as reinjection_group:
+                        gr.Markdown("Experimental MOSS adaptation: normalized early-text residual in five deeper layers. One extra diagnostic pass measures the actual image prediction.")
+                        reinjection_weight = gr.Slider(label="Reinjection weight", minimum=0, maximum=.2, step=.005, value=.08, elem_id=f"fap_reinjection_weight_{suffix}")
+                    with gr.Group(visible=False) as excite_group:
+                        gr.Markdown("Experimental numerical joint-attention refinement, not the original gradient implementation. "
+                                    "Automatic subject selection from text or JSON. Enter 1–4 exact phrases separated by semicolons only to override it. Batch size 1; four extra positive evaluations per refinement. Only verified improvement is accepted.")
+                        excite_subjects = gr.Textbox(label="Subject phrases", placeholder="Auto (text or JSON) — optional: red umbrella; blue bicycle", value="", elem_id=f"fap_excite_subjects_{suffix}")
+                        excite_probes = gr.Slider(label="Maximum refinement steps", minimum=1, maximum=8, step=1, value=3, elem_id=f"fap_excite_probes_{suffix}")
+                    with gr.Row():
+                        guidance_start = gr.Slider(label="Start fraction", minimum=0, maximum=1, step=.05, value=0, elem_id=f"fap_guidance_start_{suffix}")
+                        guidance_end = gr.Slider(label="End fraction", minimum=0, maximum=1, step=.05, value=.5, elem_id=f"fap_guidance_end_{suffix}")
+                    moss_values = [apg_eta, apg_limit, apg_momentum, slg_layers, slg_scale, guidance_start,
+                                   guidance_end, reinjection_weight, excite_subjects, excite_probes]
+                    reset_moss = gr.Button("Reset Method Defaults", size="sm")
+                    reset_moss.click(lambda: (.5,0.0,0.0,"22",3.0,0.0,.5,.08,"",3),
+                                     inputs=[], outputs=moss_values, queue=False)
+                def mode_visibility(value):
+                    new = value in ("APG","Simple SLG","Standard SLG","Prompt Reinjection","Attend-and-Excite")
+                    return tuple(gr.update(visible=show) for show in (
+                        value=="Advanced", new, value=="APG", value in ("Simple SLG","Standard SLG"),
+                        value=="Standard SLG", value=="Prompt Reinjection", value=="Attend-and-Excite",
+                        value not in ("Simple SLG","Standard SLG"), not new and value!="Advanced"))
                 enhancement_mode.change(
-                    lambda value: gr.update(visible=value == "Advanced"),
-                    inputs=[enhancement_mode], outputs=[advanced_group], queue=False,
+                    mode_visibility, inputs=[enhancement_mode],
+                    outputs=[advanced_group, moss_group, apg_group, slg_group, slg_scale,
+                             reinjection_group, excite_group, enhancement_strength, object_focus], queue=False,
                 )
 
 
@@ -900,13 +935,13 @@ class Script(scripts.Script):
 
         # Only image enhancement settings enter native image sampling.
         return [enhance_image, enhancement_strength, object_focus, enhancement_mode,
-                preserve_rms, *layer_weights]
+                preserve_rms, *layer_weights, *moss_values]
 
     def process_before_every_sampling(self, p, enabled=False, strength=1.15,
                                       focus=1.15, mode="Soft", preserve_rms=True,
                                       *layer_weights, **kwargs):
         generation_enhancer.configure(p, enabled, strength, focus, mode,
-                                      preserve_rms, layer_weights)
+                                      preserve_rms, layer_weights[:12], layer_weights[12:])
 
     def postprocess(self, p, processed, *args):
         generation_enhancer.detach(p)

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — MOSS Guidance Preview 5
+
+- Added experimental native MOSS Image guidance: APG, Simple SLG, Standard SLG, Prompt Reinjection and Attend-and-Excite; retired the previous MOSS Attention mode.
+- Added optional automatic text/JSON subject selection and verified slow Qwen token alignment for Attend-and-Excite.
+- Report actual prediction changes, skipped blocks, and unsuccessful/ineligible guidance attempts in the console.
+- Focus and scroll to the Forge prompt after a successful JSON Builder native transfer.
+- Preserve existing Soft, Strong, Adaptive and Advanced modes, model weights, runtime dependencies, and user presets.
+
 ## v0.4.0 — JSON Builder Plus
 
 - Integrated the complete tested Preview 1–16 development series into the unified extension.

@@ -4,7 +4,19 @@
 
 Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. It runs locally using a compatible Qwen3-VL text encoder and a private, ComfyUI-based generation backend. No LM Studio, external API key, or separately running ComfyUI server is required.
 
-> **Current version: v0.4.0** · JSON Builder Plus · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **Latest packaged release: v0.4.0** · JSON Builder Plus · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **Main branch: MOSS Guidance Preview 5** · Experimental image-generation enhancement for native MOSS Image, plus prompt navigation improvements. See the [Russian testing guide](README_MOSS_GUIDANCE_TEST_RU.md).
+
+## MOSS Guidance Preview 5
+
+The experimental **Image Generation Enhancement** modes for native MOSS Image (txt2img, without references) are APG, Simple SLG, Standard SLG, Prompt Reinjection and Attend-and-Excite. The existing Soft, Strong, Adaptive and Advanced modes are retained; the earlier experimental Attention mode has been replaced.
+
+- **Attend-and-Excite:** automatic subject selection from ordinary text and JSON Builder region captions, including slow Qwen tokenizer support. Leave Subject phrases empty, or enter up to four exact phrases separated by semicolons to override the automatic selection. This is a derivative-free adaptation, not the original gradient algorithm.
+- **Standard SLG / Prompt Reinjection:** measured changes in image predictions are reported in the console; this does not establish improved image quality.
+- **APG / Simple SLG:** require effective CFG above 1. Simple SLG reproduces native behavior when its parameters match the native settings.
+- **Send to Prompt:** focuses and scrolls to the corresponding Forge prompt after a successful transfer.
+
+Use one mode at a time. No additional dependencies or weight modifications are needed. Strong, Standard SLG, Prompt Reinjection and Attend-and-Excite have been exercised in user tests on MOSS; quality benefits and broader GPU/model compatibility are not established. The diagnostic summary reports whether a method was installed and whether a prediction change was actually measured.
 
 ## Features
 

@@ -78,10 +78,16 @@ class MergedUITests(unittest.TestCase):
             self.assertFalse(any(x.kind in ("Tabs", "Tab") for x in ui.items))
             gen = next(x for x in ui.items if x.kind == "Accordion" and name(x) == "Generation settings")
             self.assertIs(gen.parent, sections[0])
-            self.assertEqual(len(result), 17)
+            self.assertEqual(len(result), 27)
             self.assertEqual([x.kw["label"] for x in result[:5]], ["Enable Generation Enhancement",
               "Enhancement Strength", "Object Focus", "Enhancement Mode", "Preserve Conditioning RMS"])
-            self.assertEqual([x.kw["label"] for x in result[5:]], [f"Tap {i:02d}" for i in range(1,13)])
+            self.assertEqual([x.kw["label"] for x in result[5:17]], [f"Tap {i:02d}" for i in range(1,13)])
+            self.assertEqual([x.kw["label"] for x in result[17:]], [
+                "Parallel guidance (eta)", "Guidance norm limit (0 = off)", "Momentum",
+                "Layers to skip (zero-based)", "SLG scale (Standard only)", "Start fraction",
+                "End fraction", "Reinjection weight", "Subject phrases", "Maximum refinement steps"])
+            self.assertEqual(result[3].kw["choices"], ["Soft", "Strong", "Adaptive", "Advanced",
+                             "APG", "Simple SLG", "Standard SLG", "Prompt Reinjection", "Attend-and-Excite"])
             for label in ("WD14", "CL v2.01a", "Past", "Generate Tags", "Generate Text"):
                 self.assertTrue(any(x.kind == "Button" and name(x) == label for x in ui.items))
             self.assertTrue(all(x.kw.get("elem_id", "").endswith("i2i" if img2img else "t2i")

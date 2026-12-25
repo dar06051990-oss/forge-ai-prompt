@@ -178,6 +178,33 @@ function mount(host){
    // This invokes a real Gradio event, not synthetic slider input events.
    try{button.click();}catch(err){clearTimeout(pending.timeout);transferPending=null;throw err;}
  }
+ function scrollToForgePrompt(){
+   // The successful native transfer has already updated the prompt. Leave the
+   // modal before focusing/scrolling, otherwise the page behind it is inert.
+   if(editorDialog)closeEditor();
+   const serial=transferSerial;
+   const visible=el=>{
+     if(!el?.isConnected||!el.getClientRects().length)return false;
+     const rect=el.getBoundingClientRect();
+     return rect.width>0&&rect.height>0&&getComputedStyle(el).visibility!=='hidden';
+   };
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+     // Never jump to an inactive tab or act on an older transfer.
+     if(!host.isConnected||!host.getClientRects().length||transferSerial!==serial)return;
+     const prompt=root().querySelector('#'+(host.dataset.prompt||tab+'_prompt'));
+     if(!prompt)return;
+     const field=prompt.matches('textarea')?prompt:prompt.querySelector('textarea');
+     // Prompt All-in-One may hide the native input. Scroll to its visible
+     // containing prompt area instead of focusing an invisible control.
+     let anchor=visible(field)?field:prompt;
+     while(anchor&&!visible(anchor))anchor=anchor.parentElement;
+     if(!anchor)return;
+     if(anchor===field){
+       try{field.focus({preventScroll:true});}catch{field.focus();}
+     }
+     anchor.scrollIntoView({behavior:'smooth',block:'start',inline:'nearest'});
+   }));
+ }
  function onTransferReceipt(raw){
    if(!raw||raw===lastTransferReceipt)return;
    lastTransferReceipt=raw;
@@ -194,6 +221,7 @@ function mount(host){
    }
    const size=d.join(' × ');
    status((pending.mode==='get'?'Resolution read: ':pending.mode==='prompt'?'JSON + resolution sent: ':'Resolution sent: ')+size+(result.adjusted?' (adjusted to Forge limits)':''));
+   if(pending.mode==='prompt')scrollToForgePrompt();
    // Diagnostic only. Another Forge extension may overwrite the output.
    // Do not write to sliders or launch any background synchronization.
    if(pending.mode!=='get'){

@@ -4,10 +4,32 @@ Soft transforms projected features; Strong transforms input features.
 Only positive conditioning is changed. No extra models,
 no new dependencies, no global torch/Forge monkey-patches.
 """
+import importlib.util
 import math
+from pathlib import Path
 
 DEFAULT = 1.15
 PREFIX = "[Forge AI Prompt / Generation Enhancement]"
+MOSS_MODES = ("APG", "Simple SLG", "Standard SLG", "Prompt Reinjection", "Attend-and-Excite")
+_moss_guidance = None
+
+
+def _load_moss_guidance():
+    """Load the sibling module even after Forge restores the script-search path."""
+    global _moss_guidance
+    if _moss_guidance is not None:
+        return _moss_guidance
+    path = Path(__file__).resolve().with_name("fap_moss_guidance.py")
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {path}; extract the complete update")
+    spec = importlib.util.spec_from_file_location("_fap_private_moss_guidance", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _moss_guidance = module
+    print(f"{PREFIX} MOSS guidance module loaded: {path.name}", flush=True)
+    return module
 
 
 def _value(value):
@@ -416,6 +438,14 @@ def _remove_ours(wrapper):
 
 
 def detach(p):
+    # The optional MOSS module must never prevent cleanup of older modes.
+    try:
+        if _moss_guidance is not None:
+            _moss_guidance.detach(p)
+        elif Path(__file__).resolve().with_name("fap_moss_guidance.py").is_file():
+            _load_moss_guidance().detach(p)
+    except Exception as exc:
+        print(f"{PREFIX} MOSS cleanup skipped: {exc}")
     try:
         unet = _unet(p)
         current = unet.model_options.get("model_function_wrapper")
@@ -433,9 +463,25 @@ def detach(p):
 
 
 def configure(p, enabled=False, strength=DEFAULT, focus=DEFAULT, mode="Soft",
-              preserve_rms=True, layer_weights=()):
+              preserve_rms=True, layer_weights=(), moss_values=()):
     detach(p)
-    if not enabled or _value(strength) == 0:
+    if not enabled:
+        return
+    if mode in MOSS_MODES:
+        try:
+            _load_moss_guidance().configure(p, mode, moss_values, strength)
+        except Exception as exc:
+            print(f"{PREFIX} {mode} setup skipped: {exc}", flush=True)
+            if _moss_guidance is not None:
+                report = getattr(p, _moss_guidance.DIAG_ATTR, None)
+                if report is not None:
+                    report.note(f"hook installation failed: {exc}")
+                    _moss_guidance.finish(p)
+        return
+    if _value(strength) == 0:
+        return
+    if mode == "Attention":
+        print(f"{PREFIX} Old experimental Attention mode retired; unchanged.")
         return
     strength, focus = _value(strength), _value(focus)
     mode = mode if mode in ("Soft", "Strong", "Adaptive", "Advanced", "Attention") else "Soft"
