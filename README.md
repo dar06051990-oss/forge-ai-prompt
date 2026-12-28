@@ -2,10 +2,23 @@
 
 **Local AI prompt generation for Forge Neo — directly inside txt2img and img2img.**
 
-Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. It runs locally using a compatible Qwen3-VL text encoder and a private, ComfyUI-based generation backend. No LM Studio, external API key, or separately running ComfyUI server is required.
+Forge AI Prompt turns short instructions into detailed image-generation prompts, or describes a reference image as a prompt. The built-in AI Prompt runs locally using compatible text encoders and a private, ComfyUI-based backend without an external server. The separate LLM Promt panel can optionally connect to LM Studio, Unsloth, or another OpenAI-compatible API.
 
-> **Current version: v0.4.1** · JSON Builder Plus + MOSS Guidance · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
+> **Current version: v0.4.2** · LLM Promt + JSON Builder Plus + MOSS Guidance · Tested on Forge Neo for Windows with NVIDIA RTX 4070. Other Forge variants and hardware have not yet been verified.
 > **MOSS Guidance Preview 5** · Experimental image-generation enhancement for native MOSS Image, plus prompt navigation improvements. See the [Russian testing guide](README_MOSS_GUIDANCE_TEST_RU.md).
+
+## LLM Promt (v0.4.2)
+
+The new **LLM Promt** section sits directly below AI Prompt in txt2img and img2img. It has independent generation settings and shares all built-in and user-defined system presets with AI Prompt.
+
+1. Start the API server in LM Studio or Unsloth. For another compatible service, obtain its API base URL.
+2. Open **Forge Settings → LLM Promt**, select the server and enter the API address and key if required. Default addresses: LM Studio: `http://127.0.0.1:1234/v1`; Unsloth: `http://127.0.0.1:8888/v1`. Apply settings, then use **Check connection**.
+3. Open **LLM Promt**, refresh the **Server model** list, select a model, and save the choice. If Unsloth's full catalog is slow, the extension tries its loaded chat-model list. A known exact model ID can also be entered manually.
+4. Choose **Enhance text** or **Describe image** (requires a vision-capable model), choose a system preset, and generate or insert the result.
+
+**Memory management:** Forge model release before an LLM request is enabled by default and can be disabled for remote servers. Unsloth auto-unload after successful generation is on by default. Turn it off and apply settings to show the compact **⏏** manual unload button next to Refresh. Unsloth needs an unload-capable API key and automatic model switching for reloading on the next request. LM Studio manages its own model memory; the extension does not issue unload requests to it. Keep API keys private and use trusted servers, especially when submitting reference images. No new runtime dependencies are required.
+
+The Unsloth integration, including automatic and manual unload, was confirmed in user tests on Windows. Other API implementations and server versions may differ.
 
 ## MOSS Guidance Preview 5
 
@@ -25,7 +38,7 @@ Use one mode at a time. No additional dependencies or weight modifications are n
 - **Clipboard images:** Use **Paste from Clipboard** to paste a reference image directly from the browser (clipboard permission and a secure context such as localhost/HTTPS required). Ctrl+V and normal image upload remain available.
 - **Multilingual input:** English and Russian prompts are supported. v0.2.16 fixes UTF-8 input handling on Windows.
 - **System prompt presets:** Choose from bundled presets or create, edit, duplicate and delete your own.
-- **Native Forge UI:** One collapsible **AI Prompt** panel in both txt2img and img2img. Read the current Forge prompt, copy text, and insert generated text back into Forge. **Insert into Prompt** also focuses and smoothly scrolls to the main prompt field.
+- **Native Forge UI:** The **AI Prompt** and **LLM Promt** sections inside the collapsible AI Prompt panel in both txt2img and img2img. Read the current Forge prompt, copy text, and insert generated text back into Forge. **Insert into Prompt** also focuses and smoothly scrolls to the main prompt field.
 - **Generation controls:** Max tokens, Temperature, Top K, Top P and Thinking.
 - **Persistent worker:** The private generation engine warms up once at Forge startup and caches the selected encoder across requests.
 - **Dynamic VRAM (AIMDO):** Uses ComfyUI's dynamic model patcher when supported; automatically falls back to the legacy loader if initialization is unavailable.
@@ -38,7 +51,7 @@ Use one mode at a time. No additional dependencies or weight modifications are n
 
 - A working installation of **Forge Neo** with its own Python environment and GPU dependencies already installed.
 - An internet connection for the **first installation** or a repair of missing backend files/packages.
-- A compatible **generation-capable** text encoder in `.safetensors` format. The configuration tested in development uses `qwen3-vl-4b-heretic.safetensors`. **Text encoder weights are not included or downloaded automatically.** Tagger and supported detection models are downloaded on demand; see their documentation.
+- For the built-in AI Prompt only, a compatible **generation-capable** text encoder in `.safetensors` format. The configuration tested in development uses `qwen3-vl-4b-heretic.safetensors`. **Text encoder weights are not included or downloaded automatically.** Tagger and supported detection models are downloaded on demand; see their documentation.
 - Sufficient GPU memory for the chosen text encoder. The tested setup uses an NVIDIA GPU with 12 GB VRAM; other configurations may behave differently.
 
 ## Installation
@@ -52,7 +65,7 @@ Use one mode at a time. No additional dependencies or weight modifications are n
    ```
 
    Alternatively, download the source ZIP and extract its contents to `extensions/forge-ai-prompt/`.
-4. Place your compatible `.safetensors` text encoder in Forge's model folder, usually `models/text_encoder/` or `models/text_encoders/`.
+4. For built-in AI Prompt, place your compatible `.safetensors` text encoder in Forge's model folder, usually `models/text_encoder/` or `models/text_encoders/`.
 5. Start Forge Neo **normally**, without `--skip-install`. The extension's `install.py` checks the environment, downloads a pinned snapshot of the necessary ComfyUI Python components into `.runtime/ComfyUI` when needed, and installs missing packages into the **active Forge Python** environment.
 6. In **txt2img** or **img2img**, expand **AI Prompt**, click **Refresh** if necessary, select the **Text encoder** and suitable **CLIP loader type**, and click **Save model choice**.
 7. Select a preset, enter instructions or upload an image, then click **Generate Text**. You can copy the generated text or use **Insert into Prompt**.
@@ -75,7 +88,7 @@ Select **Describe image** to show the reference image control, then upload, past
 
 ### Presets
 
-The **Preset** dropdown selects the system instructions. Open **Edit presets** to create/edit/duplicate/delete presets. Bundled presets are in `presets/`; user-created presets are stored separately in `user_presets/` and are not intended to be overwritten during extension updates. Generation settings are shared, not stored per preset.
+The **Preset** dropdown selects the system instructions. Open **Edit presets** to create/edit/duplicate/delete presets. Bundled presets are in `presets/`; user-created presets are stored separately in `user_presets/` and are not intended to be overwritten during extension updates. System presets are shared between AI Prompt and LLM Promt; generation settings are independent between the two panels and are not stored per preset.
 
 Bundled prompts include **Enhance prompt**, **Image to prompt**, and adapted presets for MOSS Image, Qwen-Image 2.1, FLUX.3 Klein and Krea 2.
 
@@ -110,6 +123,8 @@ Open **AI Prompt → JSON Builder Plus** in either generation tab. Upload or pas
 | `backend/fap_worker_client.py` | Worker lifecycle, UTF-8 request protocol, and safe restart |
 | `backend/runtime_install.py` | Downloads/verifies pinned Comfy Python sources and missing libraries |
 | `backend/fap_preset_store.py` | Preset management |
+| `backend/fap_llm_api.py` | External OpenAI-compatible server client |
+| `javascript/fap_llm_unload.js` | Manual Unsloth unload button visibility and tooltip |
 | `backend/fap_json_builder.py`, `backend/fap_region_analysis.py` | JSON Builder independent detection and descriptions |
 | `backend/fap_object_filter.py`, `backend/fap_detector.py` | Local object detectors |
 | `backend/fap_resolution_transfer.py` | Native Forge prompt and resolution transfer |
@@ -128,6 +143,7 @@ Forge AI Prompt is distributed under the **GNU General Public License version 3.
 ## Third-party software and attribution
 
 - The runtime installer downloads selected components from the official [ComfyUI](https://github.com/Comfy-Org/ComfyUI) source archive, pinned to commit `dc9ffe6adde25671bf535e99556ca9f8085c7d0f`. Those components are **not included in this repository**. ComfyUI is licensed under **GPL-3.0**; its source archive contains the applicable license and notices.
+- The external server integration was designed after studying [Mistral++](https://github.com/abzaloff/mistral_prompt_extension) by abzaloff. The HTTP client was independently implemented using Python's standard library.
 - Some system prompt presets are **adaptations** of Comfy-Org workflow-template examples. They are identified as *adapted* in their names.
 - Text encoder/model weights are distributed separately by their respective authors. Please check their model cards and licenses before downloading or redistributing them.
 

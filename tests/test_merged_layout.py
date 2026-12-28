@@ -67,13 +67,13 @@ class MergedUITests(unittest.TestCase):
         for img2img in (False, True):
             result, ui = load_panel(img2img)
             name = lambda x: x.args[0] if x.args else None
-            root = next(x for x in ui.items if x.kw.get("elem_id", "").startswith("fap_panel_"))
+            root = next(x for x in ui.items if (x.kw.get("elem_id") or "").startswith("fap_panel_"))
             self.assertEqual(root.kind, "Accordion")
             self.assertEqual(name(root), "AI Prompt")
             self.assertIsNone(root.parent)
             sections = [x for x in ui.items if x.kind == "Accordion" and x.parent is root]
             self.assertEqual(list(map(name, sections)),
-                             ["AI Prompt", "Tagger Prompt", "Image Generation Enhancement", "JSON Builder Plus"])
+                             ["AI Prompt", "LLM Promt", "Tagger Prompt", "Image Generation Enhancement", "JSON Builder Plus"])
             self.assertTrue(all(x.parent is sections[0].parent and x.kw["open"] is False for x in sections))
             self.assertFalse(any(x.kind in ("Tabs", "Tab") for x in ui.items))
             gen = next(x for x in ui.items if x.kind == "Accordion" and name(x) == "Generation settings")
@@ -91,7 +91,7 @@ class MergedUITests(unittest.TestCase):
             for label in ("WD14", "CL v2.01a", "Past", "Generate Tags", "Generate Text"):
                 self.assertTrue(any(x.kind == "Button" and name(x) == label for x in ui.items))
             self.assertTrue(all(x.kw.get("elem_id", "").endswith("i2i" if img2img else "t2i")
-                                for x in ui.items if x.kw.get("elem_id", "").startswith("fap_panel_")))
+                                for x in ui.items if (x.kw.get("elem_id") or "").startswith("fap_panel_")))
             for button_name in ("Generate Text", "Generate Tags"):
                 button = next(x for x in ui.items if x.kind == "Button" and name(x) == button_name)
                 self.assertTrue(any(x is button and event == "click" for x, event, _, _ in ui.events))

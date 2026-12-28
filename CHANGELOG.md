@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.2 — LLM Promt
+
+- Added the independent LLM Promt section in txt2img and img2img for LM Studio, Unsloth and other OpenAI-compatible servers.
+- Shared system presets, independent generation controls, text and vision requests, model selection persistence, and native prompt insertion.
+- Server settings and connection test in Forge Settings; Unsloth loaded-model fallback and exact model ID entry.
+- Optional Forge VRAM handoff; automatic Unsloth unload enabled by default, with a compact manual unload icon when disabled.
+- Retained local AI Prompt, Tagger, MOSS Guidance, JSON Builder, runtime pins and existing presets.
+
 ## v0.4.1 — MOSS Guidance Preview 5
 
 - Added experimental native MOSS Image guidance: APG, Simple SLG, Standard SLG, Prompt Reinjection and Attend-and-Excite; retired the previous MOSS Attention mode.

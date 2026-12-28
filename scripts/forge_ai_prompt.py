@@ -20,6 +20,7 @@ STATE = EXTENSION / ".forge_ai_prompt_settings.json"
 sys.path.insert(0, str(EXTENSION / "backend"))
 import runtime_install
 import fap_preset_store as preset_store
+import fap_llm_api
 import fap_worker_client
 import fap_generation_enhancer as generation_enhancer
 from fap_clipboard import native_image
@@ -28,6 +29,7 @@ import fap_json_builder
 from fap_encoder_catalog import resolve_encoder
 
 LOCK = threading.Lock()
+_CONFIG_LOCK = threading.RLock()
 ENCODER_SUFFIXES = {".safetensors"}
 LOADER_TYPES = ["moss_image", "minimax", "qwen_image", "flux3", "krea2", "fibo2", "joyimage", "ideogram4"]
 RESULT_MARKER = "__FORGE_AI_PROMPT_RESULT__:"
@@ -65,19 +67,20 @@ def _read_config():
 
 
 def _save_config(encoder_root, encoder=None, clip_type=None):
-    cfg = _read_config()
-    cfg["encoder_root"] = encoder_root
-    if encoder:
-        cfg["encoder_name"] = encoder
-    if clip_type:
-        cfg["clip_type"] = clip_type
-    # Legacy ComfyUI paths are no longer used. Remove them on save.
-    cfg.pop("comfy_root", None)
-    cfg.pop("python_exe", None)
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, STATE)
-    print("[Forge AI Prompt] Encoder selection saved.", flush=True)
+    with _CONFIG_LOCK:
+        cfg = _read_config()
+        cfg["encoder_root"] = encoder_root
+        if encoder:
+            cfg["encoder_name"] = encoder
+        if clip_type:
+            cfg["clip_type"] = clip_type
+        # Legacy ComfyUI paths are no longer used. Remove them on save.
+        cfg.pop("comfy_root", None)
+        cfg.pop("python_exe", None)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, STATE)
+        print("[Forge AI Prompt] Encoder selection saved.", flush=True)
 
 
 def _worker_env():
@@ -98,7 +101,7 @@ def _run_worker(request, timeout):
 
 
 
-def _release_forge_models_for_text():
+def _release_forge_models_for_text(destination='AI Prompt'):
     """Free Forge's VRAM *in the main Forge process*, not in the worker.
 
     Do not call this on tab/preset switches: reloading large checkpoints would
@@ -133,7 +136,7 @@ def _release_forge_models_for_text():
             if comfy_backend._active_prompt_id is not None:
                 raise RuntimeError('Comfy Neo is generating. Stop it before starting AI Prompt.')
             print('[Forge AI Prompt] Releasing private Comfy Neo worker...', flush=True)
-            if not release(destination='AI Prompt'):
+            if not release(destination=destination):
                 raise RuntimeError('Comfy Neo worker release did not complete.')
 
     free_after = None
@@ -147,7 +150,7 @@ def _release_forge_models_for_text():
         freed = (free_after - free_before) / (1024 ** 2) if free_before is not None else None
         amount = f' (freed approximately {freed:+.0f} MiB)' if freed is not None else ''
         print(f'[Forge AI Prompt] GPU memory available: {free_after / (1024 ** 2):,.0f} MiB{amount}', flush=True)
-    print('[Forge AI Prompt] Forge model release complete. Sending request to Qwen worker.', flush=True)
+    print(f'[Forge AI Prompt] Forge model release complete. Sending request to {destination}.', flush=True)
 
 
 def _run_worker_console(request, timeout):
@@ -494,6 +497,571 @@ def _generate(encoder_root, encoder, clip_type, prompt, system_prompt,
             except OSError:
                 pass
 
+def _generate_from_preset(encoder_root, encoder, clip_type, prompt, preset,
+                          image, max_tokens, temperature, top_k, top_p, thinking,
+                          mode, include_text):
+    # Load the shared preset at execution time, not an old UI snapshot.
+    return _generate(encoder_root, encoder, clip_type, prompt, _load_preset(preset),
+                     image, max_tokens, temperature, top_k, top_p, thinking,
+                     mode, include_text)
+
+
+def _llm_connection():
+    from modules import shared
+    opts = shared.opts.data
+    return fap_llm_api.connection(opts.get("fap_llm_provider", "LM Studio"),
+                                  opts.get("fap_llm_api_url", ""),
+                                  opts.get("fap_llm_api_key", ""))
+
+
+def _llm_notice(message, error=False):
+    print("[LLM Promt] " + message, flush=True)
+    alert = getattr(gr, "Warning" if error else "Info", None)
+    if callable(alert):
+        alert(message)
+
+
+def _llm_refresh(current, previous_identity="", *, full_timeout=None):
+    try:
+        conn = _llm_connection()
+    except Exception as exc:
+        _llm_notice(str(exc), error=True)
+        return gr.update(choices=[], value=None), ""
+    saved = _read_config().get("llm_model_choices", {}).get(conn.identity)
+    try:
+        models, source = fap_llm_api.discover_models(conn, full_timeout=full_timeout)
+        selection = (current if previous_identity == conn.identity and current in models
+                     else saved if saved in models else models[0] if models else None)
+        if source == "loaded" and current and previous_identity == conn.identity and current not in models:
+            selection = current
+        if source == "loaded":
+            _llm_notice(f"{conn.provider}: {len(models)} loaded chat model(s). "
+                        "Full catalog was slow or empty. Use Refresh to try the full list.", error=not models)
+        else:
+            _llm_notice(f"{conn.provider}: {len(models)} chat model(s) available.", error=not models)
+        return gr.update(choices=models, value=selection), conn.identity
+    except Exception as exc:
+        _llm_notice(str(exc) + " You can enter the exact server model ID manually.", error=True)
+        # Manual ID is intentionally allowed even if catalog discovery fails.
+        # Never reuse the previous server's selection for a different endpoint.
+        selection = current if previous_identity == conn.identity else saved
+        return gr.update(choices=[selection] if selection else [], value=selection), conn.identity
+
+
+def _llm_refresh_open(current, previous_identity=""):
+    # Do not keep the initial panel expansion waiting for a full slow scan.
+    return _llm_refresh(current, previous_identity, full_timeout=15)
+
+
+def _llm_save_model(model, identity):
+    try:
+        conn = _llm_connection()
+        if not model or identity != conn.identity:
+            raise ValueError("Refresh the model list for the current server first.")
+        with _CONFIG_LOCK:
+            cfg = _read_config()
+            cfg.setdefault("llm_model_choices", {})[conn.identity] = model
+            tmp = STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, STATE)
+        _llm_notice("Server model choice saved.")
+    except Exception as exc:
+        _llm_notice(str(exc), error=True)
+
+
+def _llm_mode_change(mode):
+    image_mode = mode == "Describe image"
+    return ("Describe image: a vision-capable server model is required." if image_mode
+            else "Enhance text: the reference image is ignored.",
+            gr.update(visible=image_mode), gr.update(visible=image_mode))
+
+
+def _llm_auto_unload():
+    from modules import shared
+    return bool(shared.opts.data.get("fap_llm_unsloth_auto_unload", True))
+
+
+def _llm_show_manual_unload():
+    from modules import shared
+    return shared.opts.data.get("fap_llm_provider", "LM Studio") == "Unsloth" and not _llm_auto_unload()
+
+
+def _llm_try_unload(conn, model):
+    try:
+        target = fap_llm_api.unload_model(conn, model)
+        _llm_notice(f"Unsloth confirmed unload: {target}")
+        return True
+    except Exception as exc:
+        msg = str(exc)
+        if "HTTP 403" in msg:
+            msg += (" Unsloth's inference-only key cannot unload models. Use an unload-capable "
+                    "key only if you trust this server, or unload the model in Unsloth.")
+        _llm_notice("Model unload failed: " + msg, error=True)
+        return False
+
+
+def _llm_manual_unload(model, identity):
+    try:
+        conn = _llm_connection()
+        if conn.provider != "Unsloth":
+            raise ValueError("Manual unload is available only for Unsloth.")
+        if _llm_auto_unload():
+            raise ValueError("Auto-unload is enabled. Disable it in Settings and apply first.")
+        if not model or identity != conn.identity:
+            raise ValueError("Refresh models for the current server and choose a model.")
+        from modules.call_queue import queue_lock
+        with LOCK:
+            with queue_lock:
+                _llm_try_unload(conn, model)
+    except Exception as exc:
+        _llm_notice(str(exc), error=True)
+
+
+def _llm_generate(model, identity, prompt, preset, image, max_tokens, temperature,
+                  top_k, top_p, thinking, mode, include_text):
+    try:
+        conn = _llm_connection()
+        if not model or identity != conn.identity:
+            raise ValueError("Refresh the model list for the current server and select a model.")
+        if mode == "Describe image":
+            if image is None:
+                raise ValueError("Describe image requires an uploaded image.")
+            supplied = (prompt or "").strip()
+            prompt = IMAGE_INSTRUCTION + ((" Additional instruction: " + supplied)
+                                          if include_text and supplied else "")
+        else:
+            image = None
+        if not (prompt or "").strip():
+            raise ValueError("Enter a prompt or upload a reference image.")
+        system = _load_preset(preset)
+        if preset and not system:
+            raise ValueError("Selected preset no longer exists. Refresh presets.")
+        from modules import shared
+        from modules.call_queue import queue_lock
+        # The external program manages its own model. Never kill its process
+        # or force unload a model used by another client.
+        with LOCK:
+            with queue_lock:
+                if shared.opts.data.get("fap_llm_release_forge", True):
+                    _release_forge_models_for_text(destination="LLM Promt")
+                print(f"[LLM Promt] Generating with {conn.provider}: {model}", flush=True)
+                output = fap_llm_api.generate(conn, model, prompt, system, image, max_tokens,
+                                              temperature, top_k, top_p, thinking)
+                # Keep the Forge queue lock until the server answers the unload
+                # request. An unload failure must not discard the generated text.
+                if conn.provider == "Unsloth" and _llm_auto_unload():
+                    _llm_try_unload(conn, model)
+        print(f"[LLM Promt] Completed: {len(output)} characters.", flush=True)
+        return output
+    except Exception as exc:
+        _llm_notice(str(exc), error=True)
+        # Keep the last valid result when a request fails.
+        return gr.update()
+
+
+def _llm_connection_test():
+    try:
+        conn = _llm_connection()
+        models, source = fap_llm_api.discover_models(conn, full_timeout=15)
+        _llm_notice(f"Connected to {conn.provider}: {len(models)} chat model(s) ({source}).", error=not models)
+    except Exception as exc:
+        _llm_notice(str(exc), error=True)
+
+
+def _llm_settings():
+    from modules import shared
+    section = ("fap_llm_prompt", "LLM Promt")
+    options = [
+        ("fap_llm_provider", shared.OptionInfo("LM Studio", "Server", gr.Radio,
+                                             {"choices": list(fap_llm_api.PROVIDERS)}, section=section)),
+        ("fap_llm_api_url", shared.OptionInfo("", "API address (blank = default for LM Studio / Unsloth)",
+                                             section=section)),
+        ("fap_llm_api_key", shared.OptionInfo("", "API Key (if required)", gr.Textbox,
+                                             {"type": "password"}, section=section)),
+        ("fap_llm_release_forge", shared.OptionInfo(True, "Release Forge GPU memory before LLM generation",
+                                                   section=section)),
+        ("fap_llm_unsloth_auto_unload", shared.OptionInfo(True, "Unsloth: Auto-unload model after generation",
+                                                         section=section)),
+        ("fap_llm_connection_test", shared.OptionInfo("", "Check connection (Apply settings first, then click refresh)",
+                                                     gr.Textbox, {"interactive": False, "placeholder": "Test saved server settings"},
+                                                     section=section, refresh=_llm_connection_test)),
+    ]
+    for key, option in options:
+        shared.opts.add_option(key, option)
+
+
+try:
+    from modules import script_callbacks
+    script_callbacks.on_ui_settings(_llm_settings)
+except (ImportError, AttributeError):
+    pass
+
+
+def _build_prompt_panel(suffix, parent_prompt, folder, models, selected, clip_default, presets, *, external=False):
+    with gr.Accordion("LLM Promt" if external else "AI Prompt", open=False,
+                      elem_id=f"fap_llm_panel_{suffix}" if external else None) as accordion:
+        # Keep the generation mode separate so encoder and loader remain
+        # side by side even in Forge's narrow extensions panel.
+        with gr.Row():
+            mode = gr.Radio(
+                choices=list(MODE_TO_PRESET), value="Enhance text",
+                label="Mode", scale=1, elem_id=f"fap_mode_{suffix}",
+            )
+        with gr.Row():
+            model = gr.Dropdown(
+                choices=models, value=selected, label="Server model" if external else "Text encoder", scale=4,
+                elem_id=f"fap_model_{suffix}",
+                **({"allow_custom_value": True} if external else {}),
+            )
+            if external:
+                clip_type = None
+                connection_state = gr.State(value="")
+            else:
+                clip_type = gr.Dropdown(
+                    label="CLIP loader type", choices=LOADER_TYPES,
+                    value=clip_default, scale=2,
+                    elem_id=f"fap_clip_type_{suffix}",
+                )
+            refresh = gr.Button("Refresh", scale=0, min_width=78)
+            if external:
+                # The applied Forge options are observed by fap_llm_unload.js.
+                unload_button = gr.Button("⏏︎", scale=0, min_width=40,
+                                          elem_id=f"fap_llm_unload_{suffix}",
+                                          elem_classes=["fap-llm-unload-icon"] + ([] if _llm_show_manual_unload() else ["fap-llm-unload-hidden"]))
+
+        with gr.Row():
+            preset = gr.Dropdown(
+                label="System preset", choices=presets,
+                value=_preferred_preset("Enhance text"),
+                scale=4, elem_id=f"fap_preset_{suffix}",
+            )
+            open_editor = gr.Button("Edit Presets", scale=1, min_width=110,
+                                    elem_id=f"fap_preset_open_{suffix}")
+            refresh_presets = gr.Button("Refresh", scale=0, min_width=76)
+
+        # Presets store ONLY system-prompt text. Generation parameters
+        # are shared sliders and never depend on preset selection.
+        system_prompt = gr.State(value=_load_preset(_preferred_preset("Enhance text")))
+
+        # Full-screen modal styles live in the Gradio page so they also
+        # apply when the JS moves the editor outside nested Forge panels.
+        # A viewport-level modal, with field-specific sizing. Gradio may
+        # render one-line Textbox as <textarea>; NEVER style all textareas
+        # as large editors (this was the v0.2.8 Name-field regression).
+        if not external:
+            gr.HTML("""<style>
+                .fap-llm-unload-icon {
+                    flex: 0 0 40px !important;
+                    width: 40px !important;
+                    min-width: 40px !important;
+                    max-width: 40px !important;
+                    padding-inline: 5px !important;
+                    font-size: 19px !important;
+                }
+                .fap-llm-unload-icon button {
+                    font-size: 19px !important;
+                    padding-inline: 5px !important;
+                }
+                .fap-llm-unload-hidden { display: none !important; }
+                .fap-preset-backdrop {
+                    position: fixed !important;
+                    inset: 0 !important;
+                    z-index: 2147483000 !important;
+                    background: rgba(0, 0, 0, .75) !important;
+                    backdrop-filter: blur(1.5px);
+                }
+                [id^="fap_preset_editor_"].fap-editor-portaled {
+                    position: fixed !important;
+                    /* Avoid transform: Gradio dropdown popups are positioned
+                       using viewport coordinates and a transformed ancestor
+                       shifts their menu away from the input control. */
+                    inset: 0 !important;
+                    margin: auto !important;
+                    transform: none !important;
+                    z-index: 2147483001 !important;
+                    box-sizing: border-box !important;
+                    width: min(780px, calc(100vw - 28px)) !important;
+                    max-width: calc(100vw - 28px) !important;
+                    /* Explicit intrinsic height plus inset/auto margins
+                       centers the editor without creating a transformed
+                       containing block for floating dropdowns. */
+                    height: max-content !important;
+                    max-height: min(82vh, 760px) !important;
+                    max-height: min(82dvh, 760px) !important;
+                    min-height: 0 !important;
+                    overflow-x: hidden !important;
+                    overflow-y: auto !important;
+                    overscroll-behavior: contain;
+                    margin: 0 !important;
+                    padding: 18px !important;
+                    border-radius: 12px !important;
+                    border: 1px solid #435267 !important;
+                    background: #171f2d !important;
+                    color: var(--body-text-color, #f3f4f6) !important;
+                    opacity: 1 !important;
+                    box-shadow: 0 18px 64px rgba(0,0,0,.75) !important;
+                }
+                /* Name is one line, not a second large prompt editor. */
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] {
+                    min-height: 0 !important;
+                    height: auto !important;
+                    flex: 0 0 auto !important;
+                }
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] textarea,
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] input {
+                    box-sizing: border-box !important;
+                    min-height: 38px !important;
+                    height: 38px !important;
+                    max-height: 38px !important;
+                    overflow-y: hidden !important;
+                    resize: none !important;
+                }
+                /* Text, unlike Name, gets a usable scrollable editor. */
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] {
+                    min-height: 0 !important;
+                    height: auto !important;
+                    flex: 0 0 auto !important;
+                }
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] textarea {
+                    box-sizing: border-box !important;
+                    font-family: inherit;
+                    min-height: 170px !important;
+                    height: clamp(190px, 32vh, 325px) !important;
+                    height: clamp(190px, 32dvh, 325px) !important;
+                    max-height: 40vh !important;
+                    overflow-y: auto !important;
+                    resize: none !important;
+                }
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_status_"] textarea,
+                [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_status_"] input {
+                    box-sizing: border-box !important;
+                    min-height: 36px !important;
+                    height: 36px !important;
+                    max-height: 36px !important;
+                    overflow-y: hidden !important;
+                    resize: none !important;
+                }
+                [id^="fap_editor_actions_"] {
+                    position: sticky !important;
+                    bottom: -18px !important;
+                    z-index: 3 !important;
+                    background: #171f2d !important;
+                    padding: 10px 0 4px !important;
+                    margin-top: 6px !important;
+                    gap: 8px !important;
+                    flex-wrap: wrap !important;
+                }
+                [id^="fap_editor_actions_"] button {
+                    min-width: 98px !important;
+                    height: 40px !important;
+                    min-height: 40px !important;
+                    flex: 1 1 100px !important;
+                }
+                [id^="fap_preset_editor_"].fap-editor-closing { display:none !important; }
+                @media (max-height: 650px) {
+                    [id^="fap_preset_editor_"].fap-editor-portaled { padding: 10px !important; }
+                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] textarea {
+                        height: 26vh !important;
+                        min-height: 120px !important;
+                    }
+                    [id^="fap_editor_actions_"] { bottom: -10px !important; }
+                }
+            </style>""")
+
+        with gr.Group(visible=False, elem_id=f"fap_preset_editor_{suffix}") as editor_box:
+            gr.Markdown("### System prompt presets")
+            editor_pick = gr.Dropdown(label="Preset", choices=presets,
+                                      value=_preferred_preset("Enhance text"))
+            editor_name = gr.Textbox(label="Name", lines=1, max_lines=1,
+                                      elem_id=f"fap_editor_name_{suffix}")
+            editor_text = gr.Textbox(label="Text", lines=12, max_lines=22,
+                                     elem_id=f"fap_editor_text_{suffix}")
+            editor_status = gr.Textbox(label="Preset status", lines=1,
+                                       max_lines=1, interactive=False,
+                                       elem_id=f"fap_editor_status_{suffix}")
+            delete_armed = gr.State(value="")
+            with gr.Row(elem_id=f"fap_editor_actions_{suffix}"):
+                editor_new = gr.Button("New")
+                editor_save = gr.Button("Save", variant="primary")
+                editor_duplicate = gr.Button("Duplicate")
+                editor_delete = gr.Button("Delete")
+                editor_close = gr.Button("Close", elem_id=f"fap_preset_close_{suffix}")
+
+        with gr.Row():
+            read_prompt = gr.Button("Read Forge prompt", variant="secondary")
+            # Saves the model choice without touching the generation backend.
+            save_model = gr.Button("Save model choice", variant="secondary")
+
+        mode_info = gr.Textbox(
+            label="Mode", value="Enhance text: the reference image is ignored.",
+            visible=False, interactive=False,
+        )
+        with gr.Row():
+            with gr.Column(scale=1, min_width=250):
+                prompt = gr.Textbox(
+                    label="Input prompt / instructions", lines=4,
+                    show_copy_button=True,
+                    placeholder="Enter text, or click Read Forge prompt...",
+                    elem_id=f"fap_input_{suffix}",
+                )
+                ref_image = gr.Image(
+                    label="Reference image" if external else "Reference image (Qwen3-VL)", type="pil", height=170,
+                    visible=False, elem_id=f"fap_image_{suffix}",
+                )
+                paste_clipboard = gr.Button(
+                    "Past", variant="secondary",
+                    elem_id=f"fap_paste_clipboard_{suffix}",
+                )
+                clipboard_data = gr.Textbox(value="", visible=False)
+                include_text = gr.Checkbox(
+                    label="Include text instructions with image", value=False,
+                    visible=False,
+                )
+            with gr.Column(scale=1, min_width=250):
+                output = gr.Textbox(
+                    label="Generated prompt", lines=5, show_copy_button=True,
+                    elem_id=f"fap_output_{suffix}",
+                )
+                with gr.Row():
+                    run = gr.Button("Generate Text", variant="primary")
+                    insert = gr.Button("Insert into Prompt", variant="secondary")
+
+        with gr.Accordion("Generation settings", open=False):
+            with gr.Row():
+                tokens = gr.Slider(
+                    label="Max tokens", minimum=64, maximum=4096, step=64, value=1024,
+                )
+                temperature = gr.Slider(
+                    label="Temperature", minimum=0.05, maximum=2.0, step=0.05, value=0.7,
+                )
+            with gr.Row():
+                top_k = gr.Slider(label="Top K", minimum=0, maximum=128, step=1, value=64)
+                top_p = gr.Slider(label="Top P", minimum=0.05, maximum=1.0, step=0.01, value=0.95)
+                thinking = gr.Checkbox(label="Thinking", value=False,
+                                       **({"info": "Unsloth: on/off. LM Studio: on requests reasoning; off uses server default. Other: server default."} if external else {}))
+
+        # The private runtime is managed by the extension; no maintenance
+        # controls or internal paths are shown in the generation UI.
+        # Keep the configured model folder as a hidden Gradio input so
+        # the existing worker, model refresh and save callbacks work.
+        encoder_root = gr.State(value=folder)
+
+        if external:
+            refresh.click(_llm_refresh, inputs=[model, connection_state], outputs=[model, connection_state], queue=False)
+            if hasattr(accordion, "expand"):
+                accordion.expand(_llm_refresh_open, inputs=[model, connection_state], outputs=[model, connection_state], queue=False)
+            save_model.click(_llm_save_model, inputs=[model, connection_state], outputs=[], queue=False)
+            unload_button.click(_llm_manual_unload, inputs=[model, connection_state], outputs=[],
+                                show_progress="full", queue=True)
+        else:
+            refresh.click(_refresh_models, inputs=[encoder_root], outputs=[model])
+            save_model.click(
+                _save_config, inputs=[encoder_root, model, clip_type], outputs=[],
+            )
+        preset.change(_on_preset_change, inputs=[preset], outputs=[system_prompt], queue=False)
+        refresh_presets.click(
+            _refresh_presets, inputs=[preset], outputs=[preset, system_prompt], queue=False,
+        )
+        open_editor.click(
+            _editor_open, inputs=[preset],
+            outputs=[editor_box, editor_pick, editor_name, editor_text, editor_status], queue=False,
+        )
+        editor_pick.change(
+            _editor_select, inputs=[editor_pick],
+            outputs=[editor_name, editor_text, editor_status, delete_armed], queue=False,
+        )
+        editor_new.click(
+            _editor_new, inputs=[],
+            outputs=[editor_pick, editor_name, editor_text, editor_status, delete_armed], queue=False,
+        )
+        editor_outputs = [preset, system_prompt, editor_pick, editor_name,
+                          editor_text, editor_status, delete_armed]
+        save_event = editor_save.click(_editor_save,
+                          inputs=[editor_name, editor_text, editor_pick],
+                          outputs=editor_outputs, queue=False)
+        duplicate_event = editor_duplicate.click(_editor_duplicate, inputs=[editor_pick],
+                               outputs=editor_outputs, queue=False)
+        delete_event = editor_delete.click(_editor_delete, inputs=[editor_pick, delete_armed],
+                            outputs=editor_outputs, queue=False)
+        editor_close.click(lambda: gr.update(visible=False), inputs=[],
+                           outputs=[editor_box], queue=False)
+        mode.change(
+            _llm_mode_change if external else _on_mode_change, inputs=[mode],
+            outputs=[mode_info, ref_image, include_text],
+            queue=False,
+        )
+        ref_image.change(
+            _on_image_change, inputs=[ref_image, mode],
+            outputs=[mode, mode_info],
+            queue=False,
+        )
+        paste_clipboard.click(
+            _fap_paste_clipboard, inputs=[clipboard_data],
+            outputs=[ref_image, mode, include_text],
+            _js=_FAP_CLIPBOARD_JS, queue=False,
+        )
+        if external:
+            run.click(
+                _llm_generate,
+                inputs=[model, connection_state, prompt, preset, ref_image, tokens,
+                        temperature, top_k, top_p, thinking, mode, include_text],
+                outputs=[output], show_progress="full",
+            )
+        else:
+            run.click(
+                _generate_from_preset,
+                inputs=[encoder_root, model, clip_type, prompt, preset,
+                        ref_image, tokens, temperature, top_k, top_p, thinking,
+                        mode, include_text],
+                outputs=[output], show_progress="full",
+            )
+        # Pull the common list whenever the section is reopened, including edits
+        # in another Forge generation tab. No network request is made by this.
+        if hasattr(accordion, "expand"):
+            accordion.expand(_refresh_presets, inputs=[preset], outputs=[preset, system_prompt], queue=False)
+
+        # Uses the same Gradio-compatible _js callback approach as Tagger
+        # Prompt. The main Forge prompt and this tool's input are distinct.
+        # Read it only on explicit click; never overwrite user text silently.
+        read_prompt.click(
+            fn=None, inputs=[], outputs=[prompt],
+            _js=f"""() => {{
+                const root = (typeof gradioApp === 'function') ? gradioApp() : document;
+                const el = root.querySelector('#{parent_prompt} textarea');
+                return el ? el.value : '';
+            }}""",
+        )
+        insert.click(
+            fn=None, inputs=[output], outputs=[],
+            _js=f"""(value) => {{
+                const root = (typeof gradioApp === 'function') ? gradioApp() : document;
+                const target = root.querySelector('#{parent_prompt} textarea');
+                if (!target) {{ console.warn('[Forge AI Prompt] Forge prompt field was not found.'); return []; }}
+                const text = (value ?? '').toString();
+                if (!text.trim()) {{ console.warn('[Forge AI Prompt] Nothing to insert.'); return []; }}
+                target.value = text;
+                if (typeof updateInput === 'function') {{
+                    try {{ updateInput(target); }} catch (e) {{
+                        target.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    }}
+                }} else {{
+                    target.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                }}
+                target.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                // FAP_PROMPT_SCROLL_V1
+                try {{ target.focus({{ preventScroll: true }}); }} catch (e) {{ target.focus(); }}
+                requestAnimationFrame(() => {{
+                    if (target.isConnected) {{
+                        target.scrollIntoView({{ behavior: 'smooth', block: 'center', inline: 'nearest' }});
+                    }}
+                }});
+                console.info('[Forge AI Prompt] Inserted into {"img2img" if parent_prompt == "img2img_prompt" else "txt2img"} prompt.');
+                return [];
+            }}""",
+        )
+    return encoder_root, preset, system_prompt, (save_event, duplicate_event, delete_event)
+
+
 class Script(scripts.Script):
     """Native prompt tool with optional, scoped generation enhancement."""
 
@@ -520,321 +1088,18 @@ class Script(scripts.Script):
         # Forge's extensions-as-tabs UI takes the outer script accordion as
         # its panel. Keep all three internal sections under that single root.
         with gr.Accordion("AI Prompt", open=False, elem_id=f"fap_panel_{suffix}"):
-            with gr.Accordion("AI Prompt", open=False):
-                # Keep the generation mode separate so encoder and loader remain
-                # side by side even in Forge's narrow extensions panel.
-                with gr.Row():
-                    mode = gr.Radio(
-                        choices=list(MODE_TO_PRESET), value="Enhance text",
-                        label="Mode", scale=1, elem_id=f"fap_mode_{suffix}",
-                    )
-                with gr.Row():
-                    model = gr.Dropdown(
-                        choices=models, value=selected, label="Text encoder", scale=4,
-                        elem_id=f"fap_model_{suffix}",
-                    )
-                    clip_type = gr.Dropdown(
-                        label="CLIP loader type", choices=LOADER_TYPES,
-                        value=clip_default, scale=2,
-                        elem_id=f"fap_clip_type_{suffix}",
-                    )
-                    refresh = gr.Button("Refresh", scale=0, min_width=78)
-
-                with gr.Row():
-                    preset = gr.Dropdown(
-                        label="System preset", choices=presets,
-                        value=_preferred_preset("Enhance text"),
-                        scale=4, elem_id=f"fap_preset_{suffix}",
-                    )
-                    open_editor = gr.Button("Edit Presets", scale=1, min_width=110,
-                                            elem_id=f"fap_preset_open_{suffix}")
-                    refresh_presets = gr.Button("Refresh", scale=0, min_width=76)
-
-                # Presets store ONLY system-prompt text. Generation parameters
-                # are shared sliders and never depend on preset selection.
-                system_prompt = gr.State(value=_load_preset(_preferred_preset("Enhance text")))
-
-                # Full-screen modal styles live in the Gradio page so they also
-                # apply when the JS moves the editor outside nested Forge panels.
-                # A viewport-level modal, with field-specific sizing. Gradio may
-                # render one-line Textbox as <textarea>; NEVER style all textareas
-                # as large editors (this was the v0.2.8 Name-field regression).
-                gr.HTML("""<style>
-                    .fap-preset-backdrop {
-                        position: fixed !important;
-                        inset: 0 !important;
-                        z-index: 2147483000 !important;
-                        background: rgba(0, 0, 0, .75) !important;
-                        backdrop-filter: blur(1.5px);
-                    }
-                    [id^="fap_preset_editor_"].fap-editor-portaled {
-                        position: fixed !important;
-                        /* Avoid transform: Gradio dropdown popups are positioned
-                           using viewport coordinates and a transformed ancestor
-                           shifts their menu away from the input control. */
-                        inset: 0 !important;
-                        margin: auto !important;
-                        transform: none !important;
-                        z-index: 2147483001 !important;
-                        box-sizing: border-box !important;
-                        width: min(780px, calc(100vw - 28px)) !important;
-                        max-width: calc(100vw - 28px) !important;
-                        /* Explicit intrinsic height plus inset/auto margins
-                           centers the editor without creating a transformed
-                           containing block for floating dropdowns. */
-                        height: max-content !important;
-                        max-height: min(82vh, 760px) !important;
-                        max-height: min(82dvh, 760px) !important;
-                        min-height: 0 !important;
-                        overflow-x: hidden !important;
-                        overflow-y: auto !important;
-                        overscroll-behavior: contain;
-                        margin: 0 !important;
-                        padding: 18px !important;
-                        border-radius: 12px !important;
-                        border: 1px solid #435267 !important;
-                        background: #171f2d !important;
-                        color: var(--body-text-color, #f3f4f6) !important;
-                        opacity: 1 !important;
-                        box-shadow: 0 18px 64px rgba(0,0,0,.75) !important;
-                    }
-                    /* Name is one line, not a second large prompt editor. */
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] {
-                        min-height: 0 !important;
-                        height: auto !important;
-                        flex: 0 0 auto !important;
-                    }
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] textarea,
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_name_"] input {
-                        box-sizing: border-box !important;
-                        min-height: 38px !important;
-                        height: 38px !important;
-                        max-height: 38px !important;
-                        overflow-y: hidden !important;
-                        resize: none !important;
-                    }
-                    /* Text, unlike Name, gets a usable scrollable editor. */
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] {
-                        min-height: 0 !important;
-                        height: auto !important;
-                        flex: 0 0 auto !important;
-                    }
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] textarea {
-                        box-sizing: border-box !important;
-                        font-family: inherit;
-                        min-height: 170px !important;
-                        height: clamp(190px, 32vh, 325px) !important;
-                        height: clamp(190px, 32dvh, 325px) !important;
-                        max-height: 40vh !important;
-                        overflow-y: auto !important;
-                        resize: none !important;
-                    }
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_status_"] textarea,
-                    [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_status_"] input {
-                        box-sizing: border-box !important;
-                        min-height: 36px !important;
-                        height: 36px !important;
-                        max-height: 36px !important;
-                        overflow-y: hidden !important;
-                        resize: none !important;
-                    }
-                    [id^="fap_editor_actions_"] {
-                        position: sticky !important;
-                        bottom: -18px !important;
-                        z-index: 3 !important;
-                        background: #171f2d !important;
-                        padding: 10px 0 4px !important;
-                        margin-top: 6px !important;
-                        gap: 8px !important;
-                        flex-wrap: wrap !important;
-                    }
-                    [id^="fap_editor_actions_"] button {
-                        min-width: 98px !important;
-                        height: 40px !important;
-                        min-height: 40px !important;
-                        flex: 1 1 100px !important;
-                    }
-                    [id^="fap_preset_editor_"].fap-editor-closing { display:none !important; }
-                    @media (max-height: 650px) {
-                        [id^="fap_preset_editor_"].fap-editor-portaled { padding: 10px !important; }
-                        [id^="fap_preset_editor_"].fap-editor-portaled [id^="fap_editor_text_"] textarea {
-                            height: 26vh !important;
-                            min-height: 120px !important;
-                        }
-                        [id^="fap_editor_actions_"] { bottom: -10px !important; }
-                    }
-                </style>""")
-
-                with gr.Group(visible=False, elem_id=f"fap_preset_editor_{suffix}") as editor_box:
-                    gr.Markdown("### System prompt presets")
-                    editor_pick = gr.Dropdown(label="Preset", choices=presets,
-                                              value=_preferred_preset("Enhance text"))
-                    editor_name = gr.Textbox(label="Name", lines=1, max_lines=1,
-                                              elem_id=f"fap_editor_name_{suffix}")
-                    editor_text = gr.Textbox(label="Text", lines=12, max_lines=22,
-                                             elem_id=f"fap_editor_text_{suffix}")
-                    editor_status = gr.Textbox(label="Preset status", lines=1,
-                                               max_lines=1, interactive=False,
-                                               elem_id=f"fap_editor_status_{suffix}")
-                    delete_armed = gr.State(value="")
-                    with gr.Row(elem_id=f"fap_editor_actions_{suffix}"):
-                        editor_new = gr.Button("New")
-                        editor_save = gr.Button("Save", variant="primary")
-                        editor_duplicate = gr.Button("Duplicate")
-                        editor_delete = gr.Button("Delete")
-                        editor_close = gr.Button("Close", elem_id=f"fap_preset_close_{suffix}")
-
-                with gr.Row():
-                    read_prompt = gr.Button("Read Forge prompt", variant="secondary")
-                    # Saves the model choice without touching the generation backend.
-                    save_model = gr.Button("Save model choice", variant="secondary")
-
-                mode_info = gr.Textbox(
-                    label="Mode", value="Enhance text: the reference image is ignored.",
-                    visible=False, interactive=False,
-                )
-                with gr.Row():
-                    with gr.Column(scale=1, min_width=250):
-                        prompt = gr.Textbox(
-                            label="Input prompt / instructions", lines=4,
-                            show_copy_button=True,
-                            placeholder="Enter text, or click Read Forge prompt...",
-                            elem_id=f"fap_input_{suffix}",
-                        )
-                        ref_image = gr.Image(
-                            label="Reference image (Qwen3-VL)", type="pil", height=170,
-                            visible=False, elem_id=f"fap_image_{suffix}",
-                        )
-                        paste_clipboard = gr.Button(
-                            "Past", variant="secondary",
-                            elem_id=f"fap_paste_clipboard_{suffix}",
-                        )
-                        clipboard_data = gr.Textbox(value="", visible=False)
-                        include_text = gr.Checkbox(
-                            label="Include text instructions with image", value=False,
-                            visible=False,
-                        )
-                    with gr.Column(scale=1, min_width=250):
-                        output = gr.Textbox(
-                            label="Generated prompt", lines=5, show_copy_button=True,
-                            elem_id=f"fap_output_{suffix}",
-                        )
-                        with gr.Row():
-                            run = gr.Button("Generate Text", variant="primary")
-                            insert = gr.Button("Insert into Prompt", variant="secondary")
-
-                with gr.Accordion("Generation settings", open=False):
-                    with gr.Row():
-                        tokens = gr.Slider(
-                            label="Max tokens", minimum=64, maximum=4096, step=64, value=1024,
-                        )
-                        temperature = gr.Slider(
-                            label="Temperature", minimum=0.05, maximum=2.0, step=0.05, value=0.7,
-                        )
-                    with gr.Row():
-                        top_k = gr.Slider(label="Top K", minimum=0, maximum=128, step=1, value=64)
-                        top_p = gr.Slider(label="Top P", minimum=0.05, maximum=1.0, step=0.01, value=0.95)
-                        thinking = gr.Checkbox(label="Thinking", value=False)
-
-                # The private runtime is managed by the extension; no maintenance
-                # controls or internal paths are shown in the generation UI.
-                # Keep the configured model folder as a hidden Gradio input so
-                # the existing worker, model refresh and save callbacks work.
-                encoder_root = gr.State(value=folder)
-
-                refresh.click(_refresh_models, inputs=[encoder_root], outputs=[model])
-                save_model.click(
-                    _save_config, inputs=[encoder_root, model, clip_type], outputs=[],
-                )
-                preset.change(_on_preset_change, inputs=[preset], outputs=[system_prompt], queue=False)
-                refresh_presets.click(
-                    _refresh_presets, inputs=[preset], outputs=[preset, system_prompt], queue=False,
-                )
-                open_editor.click(
-                    _editor_open, inputs=[preset],
-                    outputs=[editor_box, editor_pick, editor_name, editor_text, editor_status], queue=False,
-                )
-                editor_pick.change(
-                    _editor_select, inputs=[editor_pick],
-                    outputs=[editor_name, editor_text, editor_status, delete_armed], queue=False,
-                )
-                editor_new.click(
-                    _editor_new, inputs=[],
-                    outputs=[editor_pick, editor_name, editor_text, editor_status, delete_armed], queue=False,
-                )
-                editor_outputs = [preset, system_prompt, editor_pick, editor_name,
-                                  editor_text, editor_status, delete_armed]
-                editor_save.click(_editor_save,
-                                  inputs=[editor_name, editor_text, editor_pick],
-                                  outputs=editor_outputs, queue=False)
-                editor_duplicate.click(_editor_duplicate, inputs=[editor_pick],
-                                       outputs=editor_outputs, queue=False)
-                editor_delete.click(_editor_delete, inputs=[editor_pick, delete_armed],
-                                    outputs=editor_outputs, queue=False)
-                editor_close.click(lambda: gr.update(visible=False), inputs=[],
-                                   outputs=[editor_box], queue=False)
-                mode.change(
-                    _on_mode_change, inputs=[mode],
-                    outputs=[mode_info, ref_image, include_text],
-                    queue=False,
-                )
-                ref_image.change(
-                    _on_image_change, inputs=[ref_image, mode],
-                    outputs=[mode, mode_info],
-                    queue=False,
-                )
-                paste_clipboard.click(
-                    _fap_paste_clipboard, inputs=[clipboard_data],
-                    outputs=[ref_image, mode, include_text],
-                    _js=_FAP_CLIPBOARD_JS, queue=False,
-                )
-                run.click(
-                    _generate,
-                    inputs=[encoder_root, model, clip_type, prompt, system_prompt,
-                            ref_image, tokens, temperature, top_k, top_p, thinking,
-                            mode, include_text],
-                    outputs=[output], show_progress="full",
-                )
-
-                # Uses the same Gradio-compatible _js callback approach as Tagger
-                # Prompt. The main Forge prompt and this tool's input are distinct.
-                # Read it only on explicit click; never overwrite user text silently.
-                read_prompt.click(
-                    fn=None, inputs=[], outputs=[prompt],
-                    _js=f"""() => {{
-                        const root = (typeof gradioApp === 'function') ? gradioApp() : document;
-                        const el = root.querySelector('#{parent_prompt} textarea');
-                        return el ? el.value : '';
-                    }}""",
-                )
-                insert.click(
-                    fn=None, inputs=[output], outputs=[],
-                    _js=f"""(value) => {{
-                        const root = (typeof gradioApp === 'function') ? gradioApp() : document;
-                        const target = root.querySelector('#{parent_prompt} textarea');
-                        if (!target) {{ console.warn('[Forge AI Prompt] Forge prompt field was not found.'); return []; }}
-                        const text = (value ?? '').toString();
-                        if (!text.trim()) {{ console.warn('[Forge AI Prompt] Nothing to insert.'); return []; }}
-                        target.value = text;
-                        if (typeof updateInput === 'function') {{
-                            try {{ updateInput(target); }} catch (e) {{
-                                target.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                            }}
-                        }} else {{
-                            target.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                        }}
-                        target.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                        // FAP_PROMPT_SCROLL_V1
-                        try {{ target.focus({{ preventScroll: true }}); }} catch (e) {{ target.focus(); }}
-                        requestAnimationFrame(() => {{
-                            if (target.isConnected) {{
-                                target.scrollIntoView({{ behavior: 'smooth', block: 'center', inline: 'nearest' }});
-                            }}
-                        }});
-                        console.info('[Forge AI Prompt] Inserted into {"img2img" if is_img2img else "txt2img"} prompt.');
-                        return [];
-                    }}""",
-                )
+            encoder_root, local_preset, local_system, local_edits = _build_prompt_panel(
+                suffix, parent_prompt, folder, models, selected, clip_default, presets)
+            _, llm_preset, llm_system, llm_edits = _build_prompt_panel(
+                "llm_" + suffix, parent_prompt, "", [], None, "", presets, external=True)
+            # Both sections use the same preset files and update each other's
+            # dropdown after a save, duplicate or deletion.
+            for event in local_edits:
+                event.then(_refresh_presets, inputs=[llm_preset],
+                           outputs=[llm_preset, llm_system], queue=False)
+            for event in llm_edits:
+                event.then(_refresh_presets, inputs=[local_preset],
+                           outputs=[local_preset, local_system], queue=False)
 
             build_tagger_ui(is_img2img)
 

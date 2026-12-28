@@ -7,7 +7,7 @@
     if (window.__forgeAiPromptModal028) return;
     window.__forgeAiPromptModal028 = true;
 
-    const SUFFIXES = ["t2i", "i2i"];
+    const SUFFIXES = ["t2i", "i2i", "llm_t2i", "llm_i2i"];
     const states = Object.create(null);
     let active = null;
     let priorOverflow = null;

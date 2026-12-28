@@ -1,13 +1,14 @@
-# Forge AI Prompt v0.4.1 — MOSS Guidance
+# Forge AI Prompt v0.4.2 — LLM Promt
 
-This release includes the tested Preview 5 update on top of JSON Builder Plus v0.4.0.
+This release integrates the user-tested LLM Promt Preview 3.1 into the full extension.
 
-- **MOSS Image:** experimental APG, Simple SLG, Standard SLG, Prompt Reinjection and Attend-and-Excite modes for native text-to-image workflows. Existing Soft, Strong, Adaptive and Advanced modes are retained; the earlier experimental Attention mode is retired.
-- **Attend-and-Excite:** automatic subject selection from ordinary prompts and JSON Builder region captions, including verified token alignment for slow Qwen tokenizers. Manual subject phrases remain optional.
-- **Diagnostics:** report measured prediction changes and skipped blocks, as well as situations where methods do not apply. Prediction differences do not establish improved image quality.
-- **JSON Builder:** a successful Send to Prompt now also focuses and scrolls to the corresponding Forge prompt.
-- No new runtime dependencies, model weight changes, or changes to the existing Torch/GPU stack.
+- **New LLM Promt panel** in txt2img and img2img for LM Studio, Unsloth and other OpenAI-compatible APIs.
+- **Text and vision:** enhance prompts, describe reference images with a vision-capable model, and insert the result into Forge.
+- **Shared presets:** AI Prompt and LLM Promt use the same system presets, with independent generation settings.
+- **Server settings:** model discovery, remembered model choice, exact model ID entry, connection check and Unsloth loaded-model fallback.
+- **Memory management:** optional Forge model release; Unsloth unload after successful generation enabled by default. Disable auto-unload to show the compact manual eject button (⏏). LM Studio handles its own model memory.
+- No new runtime dependencies or changes to the existing model weights, MOSS Guidance, JSON Builder or Tagger.
 
-Strong, Standard SLG, Prompt Reinjection and Attend-and-Excite have been exercised in user tests on MOSS. The new guidance methods remain experimental; broader checkpoint, hardware and quality results have not been independently established. APG and Simple SLG require effective CFG above 1.
+The Unsloth workflow, including automatic and manual unload, was confirmed by the user on Forge Neo for Windows. The API key must allow Unsloth model unload; automatic model switching lets the server reload the model on the next request. Other server versions and implementations may differ.
 
-The complete ZIP includes the extension and the [MOSS Guidance testing guide](README_MOSS_GUIDANCE_TEST_RU.md). Install or update the existing extension; there is no need to reapply individual previews. See [SHA256SUMS.txt](https://github.com/dar06051990-oss/forge-ai-prompt/releases/download/v0.4.1/SHA256SUMS.txt) to verify the archive.
+The complete ZIP includes the existing extension and updated English/Russian documentation. Existing users can update in place; there is no need to reapply the preview patches. API keys and user models are not bundled.
